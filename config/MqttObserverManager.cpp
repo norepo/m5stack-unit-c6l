@@ -4,6 +4,10 @@
 #include <Preferences.h>
 #include <helpers/ArduinoHelpers.h>
 
+#ifndef FIRMWARE_VERSION
+  #define FIRMWARE_VERSION "v1.19.0"
+#endif
+
 MqttObserverManager::MqttObserverManager()
     : _mesh(nullptr),
       _q_head(0),
@@ -17,11 +21,14 @@ MqttObserverManager::MqttObserverManager()
       _last_rssi(0.0f) {
   memset(_pub_key, 0, sizeof(_pub_key));
   memset(_pub_key_hex, 0, sizeof(_pub_key_hex));
+  strcpy(_origin_name, "Unit-C6L");
 
   // Default global config
+#if !defined(ENABLE_WIFI_INTERFACE)
   _global_cfg.wifi_enabled = 0;
   _global_cfg.wifi_ssid[0] = 0;
   _global_cfg.wifi_pwd[0] = 0;
+#endif
   _global_cfg.mqtt_enabled = 0;
   strcpy(_global_cfg.iata, "WAW");
   _global_cfg.status_enabled = 1;
@@ -55,7 +62,14 @@ MqttObserverManager::MqttObserverManager()
   strcpy(_slots[3].preset, "custom");
 }
 
-void MqttObserverManager::begin(mesh::Mesh* mesh, const uint8_t pub_key[PUB_KEY_SIZE]) {
+void MqttObserverManager::setOriginName(const char* origin_name) {
+  if (origin_name && origin_name[0]) {
+    strncpy(_origin_name, origin_name, sizeof(_origin_name) - 1);
+    _origin_name[sizeof(_origin_name) - 1] = 0;
+  }
+}
+
+void MqttObserverManager::begin(mesh::Mesh* mesh, const uint8_t pub_key[PUB_KEY_SIZE], const char* origin_name) {
   _mesh = mesh;
   memcpy(_pub_key, pub_key, PUB_KEY_SIZE);
 
@@ -64,17 +78,20 @@ void MqttObserverManager::begin(mesh::Mesh* mesh, const uint8_t pub_key[PUB_KEY_
   }
   _pub_key_hex[PUB_KEY_SIZE * 2] = 0;
 
+  setOriginName(origin_name);
   loadPrefs();
 
   for (int i = 0; i < MQTT_MAX_BROKERS; i++) {
     _mqtt_clients[i].setClient(_wifi_clients[i]);
-    _mqtt_clients[i].setBufferSize(512);
+    _mqtt_clients[i].setBufferSize(MQTT_CLIENT_BUFFER_SIZE);
     _mqtt_clients[i].setKeepAlive(20);
   }
 
+#if !defined(ENABLE_WIFI_INTERFACE)
   if (_global_cfg.wifi_enabled && _global_cfg.wifi_ssid[0]) {
     connectWifi();
   }
+#endif
 }
 
 void MqttObserverManager::applyPreset(int idx, const char* preset_name) {
@@ -104,11 +121,12 @@ void MqttObserverManager::applyPreset(int idx, const char* preset_name) {
   }
 }
 
+#if !defined(ENABLE_WIFI_INTERFACE)
 void MqttObserverManager::connectWifi() {
   if (!_global_cfg.wifi_enabled || _global_cfg.wifi_ssid[0] == 0) {
     return;
   }
-  Serial.printf("[MQTT-OBS] Connecting to Wi-Fi SSID: %s\n", _global_cfg.wifi_ssid);
+  MQTT_DEBUG_PRINTLN("Connecting to Wi-Fi SSID: %s", _global_cfg.wifi_ssid);
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   WiFi.begin(_global_cfg.wifi_ssid, _global_cfg.wifi_pwd);
@@ -130,9 +148,15 @@ void MqttObserverManager::maintainWifi() {
     }
   }
 }
+#endif
 
 void MqttObserverManager::maintainMqtt() {
   if (!_global_cfg.mqtt_enabled || WiFi.status() != WL_CONNECTED) {
+    for (int i = 0; i < MQTT_MAX_BROKERS; i++) {
+      if (_mqtt_clients[i].connected()) {
+        _mqtt_clients[i].disconnect();
+      }
+    }
     return;
   }
 
@@ -172,17 +196,21 @@ void MqttObserverManager::maintainMqtt() {
         }
 
         if (connected) {
-          Serial.printf("[MQTT-OBS] Slot %d connected to %s:%d\n", i + 1, _slots[i].server, _slots[i].port);
+          MQTT_DEBUG_PRINTLN("Slot %d connected to %s:%d", i + 1, _slots[i].server, _slots[i].port);
           char status_topic[128];
           snprintf(status_topic, sizeof(status_topic), "%s/%s/%s/status",
                    _slots[i].topic_prefix[0] ? _slots[i].topic_prefix : "meshcore",
                    _global_cfg.iata[0] ? _global_cfg.iata : "WAW",
                    _pub_key_hex);
 
-          char payload[320];
+          char payload[384];
           snprintf(payload, sizeof(payload),
-                   "{\"status\":\"online\",\"model\":\"M5Stack Unit C6L\",\"firmware\":\"1.18.0-repeater-observer\",\"uptime_secs\":%lu,\"free_heap\":%u}",
-                   (unsigned long)(millis() / 1000), (unsigned int)esp_get_free_heap_size());
+                   "{\"status\":\"online\",\"origin\":\"%s\",\"origin_id\":\"%s\",\"model\":\"M5Stack Unit C6L\",\"firmware\":\"%s-mqtt\",\"uptime_secs\":%lu,\"free_heap\":%u}",
+                   _origin_name,
+                   _pub_key_hex,
+                   FIRMWARE_VERSION,
+                   (unsigned long)(millis() / 1000),
+                   (unsigned int)esp_get_free_heap_size());
 
           _mqtt_clients[i].publish(status_topic, payload);
         }
@@ -214,25 +242,26 @@ void MqttObserverManager::flushQueue() {
   while (_q_count > 0) {
     MqttQueuedPacket& qp = _queue[_q_head];
 
-    char hex_buf[(sizeof(qp.raw) * 2) + 1];
-    int hex_len = qp.raw_len;
-    if (hex_len > (int)sizeof(qp.raw)) hex_len = sizeof(qp.raw);
-    for (int k = 0; k < hex_len; k++) {
+    char hex_buf[(MAX_TRANS_UNIT * 2) + 1];
+    uint16_t hex_len = qp.raw_len;
+    if (hex_len > MAX_TRANS_UNIT) hex_len = MAX_TRANS_UNIT;
+    for (uint16_t k = 0; k < hex_len; k++) {
       sprintf(&hex_buf[k * 2], "%02x", qp.raw[k]);
     }
     hex_buf[hex_len * 2] = 0;
 
-    char payload[512];
+    char payload[800];
     snprintf(payload, sizeof(payload),
-             "{\"origin\":\"Unit-C6L\",\"origin_id\":\"%s\",\"timestamp\":%lu,\"type\":\"PACKET\","
+             "{\"origin\":\"%s\",\"origin_id\":\"%s\",\"timestamp\":%lu,\"type\":\"PACKET\","
              "\"direction\":\"rx\",\"len\":%u,\"packet_type\":%u,\"route\":\"%s\",\"payload_len\":%u,"
              "\"raw\":\"%s\",\"SNR\":%.2f,\"RSSI\":%.1f,\"score\":%d,\"hash\":\"%s\"}",
+             _origin_name,
              _pub_key_hex,
              (unsigned long)qp.timestamp,
-             qp.len,
-             qp.payload_type,
+             (unsigned int)qp.len,
+             (unsigned int)qp.payload_type,
              qp.is_direct ? "D" : "F",
-             qp.payload_len,
+             (unsigned int)qp.payload_len,
              hex_buf,
              qp.snr,
              qp.rssi,
@@ -249,13 +278,15 @@ void MqttObserverManager::flushQueue() {
 void MqttObserverManager::publishStatus() {
   if (!_global_cfg.mqtt_enabled || !_global_cfg.status_enabled) return;
 
-  char payload[384];
+  char payload[420];
   snprintf(payload, sizeof(payload),
-           "{\"status\":\"online\",\"origin\":\"Unit-C6L\",\"origin_id\":\"%s\","
-           "\"model\":\"M5Stack Unit C6L\",\"firmware\":\"1.18.0-repeater-observer\","
+           "{\"status\":\"online\",\"origin\":\"%s\",\"origin_id\":\"%s\","
+           "\"model\":\"M5Stack Unit C6L\",\"firmware\":\"%s-mqtt\","
            "\"uptime_secs\":%lu,\"free_heap\":%u,\"wifi_rssi\":%d,\"wifi_ip\":\"%s\","
            "\"stats\":{\"packets_rx\":%lu,\"packets_tx\":%lu,\"last_snr\":%.2f,\"last_rssi\":%.1f}}",
+           _origin_name,
            _pub_key_hex,
+           FIRMWARE_VERSION,
            (unsigned long)(millis() / 1000),
            (unsigned int)esp_get_free_heap_size(),
            WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0,
@@ -273,7 +304,7 @@ void MqttObserverManager::onPacketReceived(mesh::Packet* pkt, int len, float sco
   _last_snr = snr;
   _last_rssi = rssi;
 
-  if (!_global_cfg.mqtt_enabled || !_global_cfg.packets_enabled) return;
+  if (!_global_cfg.mqtt_enabled || !_global_cfg.packets_enabled || pkt == nullptr) return;
 
   if (_q_count < MQTT_QUEUE_SIZE) {
     MqttQueuedPacket& qp = _queue[_q_tail];
@@ -281,7 +312,7 @@ void MqttObserverManager::onPacketReceived(mesh::Packet* pkt, int len, float sco
     qp.snr = snr;
     qp.rssi = rssi;
     qp.score = score;
-    qp.len = (uint8_t)(len > 255 ? 255 : len);
+    qp.len = (uint16_t)(len > 0 ? len : 0);
     qp.payload_len = (uint8_t)pkt->payload_len;
     qp.payload_type = (uint8_t)pkt->getPayloadType();
     qp.is_direct = pkt->isRouteDirect();
@@ -293,10 +324,14 @@ void MqttObserverManager::onPacketReceived(mesh::Packet* pkt, int len, float sco
     }
     qp.hash_hex[8] = 0;
 
-    int copy_len = pkt->payload_len;
-    if (copy_len > (int)sizeof(qp.raw)) copy_len = sizeof(qp.raw);
-    memcpy(qp.raw, pkt->payload, copy_len);
-    qp.raw_len = (uint8_t)copy_len;
+    if (pkt->getRawLength() <= MAX_TRANS_UNIT) {
+      qp.raw_len = pkt->writeTo(qp.raw);
+    } else {
+      int copy_len = pkt->payload_len;
+      if (copy_len > MAX_TRANS_UNIT) copy_len = MAX_TRANS_UNIT;
+      memcpy(qp.raw, pkt->payload, copy_len);
+      qp.raw_len = (uint16_t)copy_len;
+    }
 
     _q_tail = (_q_tail + 1) % MQTT_QUEUE_SIZE;
     _q_count++;
@@ -308,7 +343,9 @@ void MqttObserverManager::onPacketTransmitted(mesh::Packet* pkt, int len) {
 }
 
 void MqttObserverManager::loop() {
+#if !defined(ENABLE_WIFI_INTERFACE)
   maintainWifi();
+#endif
 
   if (WiFi.status() == WL_CONNECTED) {
     maintainMqtt();
@@ -322,6 +359,8 @@ void MqttObserverManager::loop() {
       _last_status_publish = now;
       publishStatus();
     }
+  } else {
+    maintainMqtt();
   }
 }
 
@@ -331,9 +370,11 @@ void MqttObserverManager::loadPrefs() {
     return;
   }
 
+#if !defined(ENABLE_WIFI_INTERFACE)
   _global_cfg.wifi_enabled = p.getUChar("w_en", _global_cfg.wifi_enabled);
   p.getString("w_ssid", _global_cfg.wifi_ssid, sizeof(_global_cfg.wifi_ssid));
   p.getString("w_pwd", _global_cfg.wifi_pwd, sizeof(_global_cfg.wifi_pwd));
+#endif
   _global_cfg.mqtt_enabled = p.getUChar("m_en", _global_cfg.mqtt_enabled);
   p.getString("m_iata", _global_cfg.iata, sizeof(_global_cfg.iata));
   _global_cfg.status_enabled = p.getUChar("m_stat", _global_cfg.status_enabled);
@@ -373,9 +414,11 @@ void MqttObserverManager::savePrefs() {
     return;
   }
 
+#if !defined(ENABLE_WIFI_INTERFACE)
   p.putUChar("w_en", _global_cfg.wifi_enabled);
   p.putString("w_ssid", _global_cfg.wifi_ssid);
   p.putString("w_pwd", _global_cfg.wifi_pwd);
+#endif
   p.putUChar("m_en", _global_cfg.mqtt_enabled);
   p.putString("m_iata", _global_cfg.iata);
   p.putUChar("m_stat", _global_cfg.status_enabled);
@@ -410,7 +453,8 @@ void MqttObserverManager::savePrefs() {
 }
 
 bool MqttObserverManager::handleCommand(const char* command, char* reply) {
-  // Wi-Fi commands
+#if !defined(ENABLE_WIFI_INTERFACE)
+  // Wi-Fi commands (for headless repeater_observer; Companion delegates to MyMesh)
   if (strncmp(command, "set wifi.ssid ", 14) == 0) {
     strncpy(_global_cfg.wifi_ssid, &command[14], sizeof(_global_cfg.wifi_ssid) - 1);
     _global_cfg.wifi_ssid[sizeof(_global_cfg.wifi_ssid) - 1] = 0;
@@ -464,6 +508,7 @@ bool MqttObserverManager::handleCommand(const char* command, char* reply) {
     snprintf(reply, 160, "> wifi.enabled = %d", _global_cfg.wifi_enabled);
     return true;
   }
+#endif
 
   // Global MQTT commands
   if (strncmp(command, "set mqtt.enabled ", 17) == 0) {
@@ -512,10 +557,7 @@ bool MqttObserverManager::handleCommand(const char* command, char* reply) {
     return true;
   }
   if (strcmp(command, "get mqtt.status") == 0) {
-    int conn_count = 0;
-    for (int i = 0; i < MQTT_MAX_BROKERS; i++) {
-      if (_slots[i].enabled && _mqtt_clients[i].connected()) conn_count++;
-    }
+    int conn_count = getConnectedCount();
     snprintf(reply, 160, "> MQTT: %s | Active Brokers: %d/%d | IATA: %s | Rx: %lu, Tx: %lu",
              _global_cfg.mqtt_enabled ? "ENABLED" : "DISABLED",
              conn_count, MQTT_MAX_BROKERS,
