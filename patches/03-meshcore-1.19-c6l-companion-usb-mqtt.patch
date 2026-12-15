@@ -1,0 +1,1533 @@
+diff --git a/examples/companion_radio/MyMesh.cpp b/examples/companion_radio/MyMesh.cpp
+index 2ca0c97c..5ad4e28d 100644
+--- a/examples/companion_radio/MyMesh.cpp
++++ b/examples/companion_radio/MyMesh.cpp
+@@ -1,5 +1,9 @@
+ #include "MyMesh.h"
+ 
++#if defined(ENABLE_MQTT_OBSERVER)
++MqttObserverManager mqtt_observer;
++#endif
++
+ #include <Arduino.h> // needed for PlatformIO
+ #ifdef ENABLE_WIFI_INTERFACE
+ #include <WiFi.h>
+@@ -302,6 +306,16 @@ void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
+   }
+ }
+ 
++#if defined(ENABLE_MQTT_OBSERVER)
++void MyMesh::logRx(mesh::Packet* pkt, int len, float score) {
++  mqtt_observer.onPacketReceived(pkt, len, score, _radio->getLastSNR(), _radio->getLastRSSI());
++}
++
++void MyMesh::logTx(mesh::Packet* pkt, int len) {
++  mqtt_observer.onPacketTransmitted(pkt, len);
++}
++#endif
++
+ bool MyMesh::isAutoAddEnabled() const {
+   return (_prefs.manual_add_contacts & 1) == 0;
+ }
+@@ -889,6 +903,7 @@ MyMesh::MyMesh(mesh::Radio &radio, mesh::RNG &rng, mesh::RTCClock &rtc, SimpleMe
+       _serial(NULL), telemetry(MAX_PACKET_PAYLOAD - 4), _store(&store), _listener(NULL), _iter(0) {
+   _iter_started = false;
+   _cli_rescue = false;
++  _last_app_cmd_millis = 0;
+   cli_command[0] = 0;
+   offline_queue_len = 0;
+   app_target_ver = 0;
+@@ -1042,6 +1057,7 @@ void MyMesh::startInterface(BaseSerialInterface &serial) {
+ }
+ 
+ void MyMesh::handleCmdFrame(size_t len) {
++  _last_app_cmd_millis = millis();
+   if (cmd_frame[0] == CMD_DEVICE_QUERY && len >= 2) { // sent when app establishes connection
+     app_target_ver = cmd_frame[1];                    // which version of protocol does app understand
+ 
+@@ -1252,6 +1268,9 @@ void MyMesh::handleCmdFrame(size_t len) {
+     if (nlen > sizeof(_prefs.node_name) - 1) nlen = sizeof(_prefs.node_name) - 1; // max len
+     memcpy(_prefs.node_name, &cmd_frame[1], nlen);
+     _prefs.node_name[nlen] = 0; // null terminator
++#if defined(ENABLE_MQTT_OBSERVER)
++    mqtt_observer.setOriginName(_prefs.node_name);
++#endif
+     savePrefs();
+     writeOKFrame();
+   } else if (cmd_frame[0] == CMD_SET_ADVERT_LATLON && len >= 9) {
+@@ -2093,6 +2112,12 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
+     return true;
+   }
+ 
++#if defined(ENABLE_MQTT_OBSERVER)
++  if (mqtt_observer.handleCommand(command, reply)) {
++    return true;
++  }
++#endif
++
+   if (strcmp(command, "reboot") == 0) {
+     board.reboot(); // doesn't return
+     return true;
+@@ -2170,13 +2195,29 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
+   if (memcmp(command, "set wifi.ssid ", 14) == 0) {
+     StrHelper::strncpy(_prefs.wifi_ssid, &command[14], sizeof(_prefs.wifi_ssid));
+     savePrefs();
+-    sprintf(reply, "> wifi.ssid is now %s (set wifi.pwd too, then reboot)", _prefs.wifi_ssid);
++#if defined(ESP32)
++    if (_prefs.wifi_enabled && _prefs.wifi_ssid[0]) {
++      board.setInhibitSleep(true);
++      WiFi.mode(WIFI_STA);
++      WiFi.setAutoReconnect(true);
++      WiFi.begin(_prefs.wifi_ssid, _prefs.wifi_pwd);
++    }
++#endif
++    sprintf(reply, "> wifi.ssid is now %s", _prefs.wifi_ssid);
+     return true;
+   }
+   if (memcmp(command, "set wifi.pwd ", 13) == 0) {
+     StrHelper::strncpy(_prefs.wifi_pwd, &command[13], sizeof(_prefs.wifi_pwd));
+     savePrefs();
+-    strcpy(reply, "> wifi.pwd updated (reboot to apply)");
++#if defined(ESP32)
++    if (_prefs.wifi_enabled && _prefs.wifi_ssid[0]) {
++      board.setInhibitSleep(true);
++      WiFi.mode(WIFI_STA);
++      WiFi.setAutoReconnect(true);
++      WiFi.begin(_prefs.wifi_ssid, _prefs.wifi_pwd);
++    }
++#endif
++    strcpy(reply, "> wifi.pwd updated and connecting");
+     return true;
+   }
+   if (strcmp(command, "get wifi.pwd") == 0) {
+@@ -2187,7 +2228,11 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
+     _prefs.wifi_ssid[0] = 0;
+     _prefs.wifi_pwd[0] = 0;
+     savePrefs();
+-    strcpy(reply, "> wifi config cleared (reboot to apply)");
++#if defined(ESP32)
++    WiFi.disconnect(true);
++    WiFi.mode(WIFI_OFF);
++#endif
++    strcpy(reply, "> wifi config cleared");
+     return true;
+   }
+   if (strcmp(command, "get wifi.ssid") == 0) {
+@@ -2197,7 +2242,20 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
+   if (memcmp(command, "set wifi.enabled ", 17) == 0) {
+     _prefs.wifi_enabled = atoi(&command[17]) ? 1 : 0;
+     savePrefs();
+-    sprintf(reply, "> wifi.enabled is now %d (reboot to apply)", _prefs.wifi_enabled);
++#if defined(ESP32)
++    if (_prefs.wifi_enabled) {
++      if (_prefs.wifi_ssid[0]) {
++        board.setInhibitSleep(true);
++        WiFi.mode(WIFI_STA);
++        WiFi.setAutoReconnect(true);
++        WiFi.begin(_prefs.wifi_ssid, _prefs.wifi_pwd);
++      }
++    } else {
++      WiFi.disconnect(true);
++      WiFi.mode(WIFI_OFF);
++    }
++#endif
++    sprintf(reply, "> wifi.enabled is now %d", _prefs.wifi_enabled);
+     return true;
+   }
+   if (strcmp(command, "get wifi.enabled") == 0) {
+@@ -2205,7 +2263,13 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
+     return true;
+   }
+   if (strcmp(command, "get wifi.status") == 0) {
+-    strcpy(reply, WiFi.status() == WL_CONNECTED ? "> connected" : "> disconnected");
++    if (WiFi.status() == WL_CONNECTED) {
++      snprintf(reply, 160, "> connected (SSID: %s, IP: %s, RSSI: %d dBm)",
++               _prefs.getWifiSSID(), WiFi.localIP().toString().c_str(), WiFi.RSSI());
++    } else {
++      snprintf(reply, 160, "> disconnected (SSID: %s, enabled: %d)",
++               _prefs.getWifiSSID()[0] ? _prefs.getWifiSSID() : "NONE", _prefs.wifi_enabled);
++    }
+     return true;
+   }
+   if (strcmp(command, "get wifi.ip") == 0) {
+@@ -2594,6 +2658,10 @@ void MyMesh::checkSerialInterface() {
+ void MyMesh::loop() {
+   BaseChatMesh::loop();
+ 
++#if defined(ENABLE_MQTT_OBSERVER)
++  mqtt_observer.loop();
++#endif
++
+   if (_cli_rescue) {
+     checkCLIRescueCmd();
+   } else {
+diff --git a/examples/companion_radio/MyMesh.h b/examples/companion_radio/MyMesh.h
+index 28694b8c..ceecc1f6 100644
+--- a/examples/companion_radio/MyMesh.h
++++ b/examples/companion_radio/MyMesh.h
+@@ -25,6 +25,11 @@
+ #include "DataStore.h"
+ #include <helpers/CompanionNodePrefs.h>
+ 
++#if defined(ENABLE_MQTT_OBSERVER)
++#include <helpers/wifi/MqttObserverManager.h>
++extern MqttObserverManager mqtt_observer;
++#endif
++
+ #include <RTClib.h>
+ #include <helpers/ArduinoHelpers.h>
+ #include <helpers/BaseSerialInterface.h>
+@@ -127,6 +132,10 @@ protected:
+   void sendFloodScoped(const mesh::GroupChannel& channel, mesh::Packet* pkt, uint32_t delay_millis=0) override;
+ 
+   void logRxRaw(float snr, float rssi, const uint8_t raw[], int len) override;
++#if defined(ENABLE_MQTT_OBSERVER)
++  void logRx(mesh::Packet* pkt, int len, float score) override;
++  void logTx(mesh::Packet* pkt, int len) override;
++#endif
+   bool isAutoAddEnabled() const override;
+   bool shouldAutoAddContactType(uint8_t type) const override;
+   bool shouldOverwriteWhenFull() const override;
+@@ -191,6 +200,13 @@ public:
+   // To check if there is pending work
+   bool hasPendingWork() const;
+ 
++  bool isAppConnected() const override {
++    if (_serial != nullptr && !_serial->isConnected()) {
++      return false;
++    }
++    return _last_app_cmd_millis > 0 && (millis() - _last_app_cmd_millis < 30000);
++  }
++
+ private:
+   void writeOKFrame();
+   void writeErrFrame(uint8_t err_code);
+@@ -228,10 +244,11 @@ private:
+   uint32_t _iter_filter_since;
+   uint32_t _most_recent_lastmod;
+   uint32_t _active_ble_pin;
++  unsigned long _last_app_cmd_millis;
+   bool _iter_started;
+   bool _cli_rescue;
+   bool send_unscoped;   // force un-scoped flood (instead of using send_scope)
+-  char cli_command[80];
++  char cli_command[128];
+   char reply_buf[166];
+   uint8_t app_target_ver;
+   uint8_t *sign_data;
+diff --git a/examples/companion_radio/main.cpp b/examples/companion_radio/main.cpp
+index 57a33c17..5fa98a4c 100644
+--- a/examples/companion_radio/main.cpp
++++ b/examples/companion_radio/main.cpp
+@@ -191,7 +191,9 @@ void setup() {
+ 
+ #ifdef BLE_PIN_CODE // 123456 by default
+   if (the_mesh.getNodePrefs()->ble_pin == 0) {
+-#ifdef DISPLAY_CLASS
++#if defined(STATIC_BLE_PIN)
++    the_mesh.setBLEPin(BLE_PIN_CODE); // fixed static pin
++#elif defined(DISPLAY_CLASS)
+     if (disp != NULL && BLE_PIN_CODE == 123456) {
+       StdRNG rng;
+       the_mesh.setBLEPin(rng.nextInt(100000, 999999)); // random pin each session
+@@ -229,21 +231,25 @@ void setup() {
+   }
+   // only start wifi if enabled and ssid is not empty
+   wifi_enabled = the_mesh.getNodePrefs()->wifi_enabled;
++
++#if defined(ESP32)
++  WiFi.setAutoReconnect(true);
++
++  WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info){
++      if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
++          WIFI_DEBUG_PRINTLN("WiFi disconnected (reason=%s). Flagging for reconnect...",
++            WiFi.disconnectReasonName((wifi_err_reason_t)info.wifi_sta_disconnected.reason));
++          wifi_needs_reconnect = true;
++      } else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
++          WIFI_DEBUG_PRINTLN("WiFi connected successfully!");
++          wifi_needs_reconnect = false;
++      }
++  });
++#endif
++
+   if (wifi_enabled && wifi_ssid[0]) {
+ #if defined(ESP32)
+     board.setInhibitSleep(true);   // prevent sleep when WiFi is active
+-    WiFi.setAutoReconnect(true);
+-
+-    WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info){
+-        if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+-            WIFI_DEBUG_PRINTLN("WiFi disconnected (reason=%s). Flagging for reconnect...",
+-              WiFi.disconnectReasonName((wifi_err_reason_t)info.wifi_sta_disconnected.reason));
+-            wifi_needs_reconnect = true;
+-        } else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+-            WIFI_DEBUG_PRINTLN("WiFi connected successfully!");
+-            wifi_needs_reconnect = false;
+-        }
+-    });
+ #endif
+ 
+     WIFI_DEBUG_PRINTLN("connecting to %s", wifi_ssid);
+@@ -257,11 +263,11 @@ void setup() {
+ #else
+     WiFi.begin(wifi_ssid, wifi_pwd);
+ #endif
+-    wifi_interface.begin(TCP_PORT);
+-    interface_manager.addInterface(InterfaceType::WiFi, &wifi_interface);
+   } else {
+     WIFI_DEBUG_PRINTLN("wifi disabled");
+   }
++  wifi_interface.begin(TCP_PORT);
++  interface_manager.addInterface(InterfaceType::WiFi, &wifi_interface);
+ #endif
+ 
+ // add usb interface
+@@ -317,6 +323,10 @@ void setup() {
+   the_mesh.startInterface(interface_manager);
+   sensors.begin();
+ 
++#if defined(ENABLE_MQTT_OBSERVER)
++  mqtt_observer.begin(&the_mesh, the_mesh.self_id.pub_key, the_mesh.getNodeName());
++#endif
++
+ #if ENV_INCLUDE_GPS == 1
+   the_mesh.applyGpsPrefs();
+ #endif
+@@ -370,7 +380,7 @@ void loop() {
+   }
+ 
+ #ifdef ENABLE_WIFI_INTERFACE
+-  if (wifi_enabled) {
++  if (the_mesh.getNodePrefs()->wifi_enabled && the_mesh.getNodePrefs()->getWifiSSID()[0]) {
+     // RP2040 has no WiFi event callbacks, so poll the link state instead
+   #if defined(RP2040_PLATFORM)
+       wifi_needs_reconnect = (WiFi.status() != WL_CONNECTED);
+@@ -387,10 +397,12 @@ void loop() {
+     // Safely attempt to reconnect if flagged. On RP2040 each attempt blocks the mesh loop
+     // for up to WIFI_RETRY_TIMEOUT, so retry less often and cap how long a join may stall.
+     if (wifi_needs_reconnect && (millis() - last_wifi_reconnect_attempt > WIFI_RETRY_INTERVAL)) {
+-      WIFI_DEBUG_PRINTLN("Attempting manual WiFi reconnect to %s (status %d)...", wifi_ssid, WiFi.status());
++      const char* active_ssid = the_mesh.getNodePrefs()->getWifiSSID();
++      const char* active_pwd = the_mesh.getNodePrefs()->wifi_pwd;
++      WIFI_DEBUG_PRINTLN("Attempting manual WiFi reconnect to %s (status %d)...", active_ssid, WiFi.status());
+     #if defined(RP2040_PLATFORM)
+         WiFi.setTimeout(WIFI_RETRY_TIMEOUT);
+-        WiFi.beginNoBlock(wifi_ssid, wifi_pwd);   // no reconnect() on this platform
++        WiFi.beginNoBlock(active_ssid, active_pwd);   // no reconnect() on this platform
+     #else
+         WiFi.disconnect();
+         WiFi.reconnect();
+diff --git a/src/helpers/ArduinoSerialInterface.cpp b/src/helpers/ArduinoSerialInterface.cpp
+index a01fa586..2b200f9f 100644
+--- a/src/helpers/ArduinoSerialInterface.cpp
++++ b/src/helpers/ArduinoSerialInterface.cpp
+@@ -14,7 +14,11 @@ void ArduinoSerialInterface::disable() {
+ }
+ 
+ bool ArduinoSerialInterface::isConnected() const { 
+-  return true;   // no way of knowing, so assume yes
++#if defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
++  return (bool)Serial || (_last_io_millis > 0 && (millis() - _last_io_millis < 30000));
++#else
++  return (_last_io_millis > 0 && (millis() - _last_io_millis < 30000));
++#endif
+ }
+ 
+ bool ArduinoSerialInterface::isWriteBusy() const {
+@@ -22,6 +26,7 @@ bool ArduinoSerialInterface::isWriteBusy() const {
+ }
+ 
+ size_t ArduinoSerialInterface::writeFrame(const uint8_t src[], size_t len) {
++  _last_io_millis = millis();
+   if (len > MAX_FRAME_SIZE) {
+     // frame is too big!
+     return 0;
+@@ -37,6 +42,9 @@ size_t ArduinoSerialInterface::writeFrame(const uint8_t src[], size_t len) {
+ }
+ 
+ size_t ArduinoSerialInterface::checkRecvFrame(uint8_t dest[]) {
++  if (_serial && _serial->available()) {
++    _last_io_millis = millis();
++  }
+   while (_serial->available()) {
+     int c = _serial->read();
+     if (c < 0) break;
+diff --git a/src/helpers/ArduinoSerialInterface.h b/src/helpers/ArduinoSerialInterface.h
+index c4086353..b84a27a9 100644
+--- a/src/helpers/ArduinoSerialInterface.h
++++ b/src/helpers/ArduinoSerialInterface.h
+@@ -10,6 +10,7 @@ class ArduinoSerialInterface : public BaseSerialInterface {
+   uint16_t rx_len;
+   Stream* _serial;
+   uint8_t rx_buf[MAX_FRAME_SIZE];
++  mutable unsigned long _last_io_millis = 0;
+ 
+ public:
+   ArduinoSerialInterface() { _isEnabled = false; _state = 0; }
+diff --git a/src/helpers/BaseChatMesh.h b/src/helpers/BaseChatMesh.h
+index b6aa79a8..fa029c60 100644
+--- a/src/helpers/BaseChatMesh.h
++++ b/src/helpers/BaseChatMesh.h
+@@ -184,6 +184,7 @@ public:
+ 
+   virtual void savePrefs() { }
+   virtual void enterCLIRescue() { }
++  virtual bool isAppConnected() const { return false; }
+ 
+   void loop();
+ };
+diff --git a/src/helpers/MultiSerialInterface.h b/src/helpers/MultiSerialInterface.h
+index f7742b24..ac32397e 100644
+--- a/src/helpers/MultiSerialInterface.h
++++ b/src/helpers/MultiSerialInterface.h
+@@ -90,6 +90,49 @@ public:
+     return false; 
+   }
+ 
++  bool isBluetoothConnected() {
++    for(auto iface : _interfaces){
++      if(iface.instance && iface.type == InterfaceType::Bluetooth){
++        return iface.instance->isConnected();
++      }
++    }
++    return false;
++  }
++
++  void enableWiFi() {
++    for(auto iface : _interfaces){
++      if(iface.instance && iface.type == InterfaceType::WiFi){
++        iface.instance->enable();
++      }
++    }
++  }
++
++  void disableWiFi() {
++    for(auto iface : _interfaces){
++      if(iface.instance && iface.type == InterfaceType::WiFi){
++        iface.instance->disable();
++      }
++    }
++  }
++
++  bool isWiFiEnabled() {
++    for(auto iface : _interfaces){
++      if(iface.instance && iface.type == InterfaceType::WiFi){
++        return iface.instance->isEnabled();
++      }
++    }
++    return false;
++  }
++
++  bool isWiFiConnected() {
++    for(auto iface : _interfaces){
++      if(iface.instance && iface.type == InterfaceType::WiFi){
++        return iface.instance->isConnected();
++      }
++    }
++    return false;
++  }
++
+   // enable all interfaces
+   void enable() override {
+     _enabled = true;
+diff --git a/src/helpers/ui/AbstractUITask.h b/src/helpers/ui/AbstractUITask.h
+index 98343aa7..df93bf11 100644
+--- a/src/helpers/ui/AbstractUITask.h
++++ b/src/helpers/ui/AbstractUITask.h
+@@ -31,12 +31,20 @@ protected:
+   }
+ 
+ public:
+-  bool hasConnection() const { return _interfaceManager->isConnected(); }
++  virtual bool hasConnection() const { return _interfaceManager->isConnected(); }
++  bool isBluetoothConnected() const { return _interfaceManager->isBluetoothConnected(); }
+   uint16_t getBattMilliVolts() const { return _board->getBattMilliVolts(); }
+   bool isBluetoothEnabled() const { return _interfaceManager->isBluetoothEnabled(); }
+   void enableBluetooth() { _interfaceManager->enableBluetooth(); }
+   void disableBluetooth() { _interfaceManager->disableBluetooth(); }
+ 
++#ifdef ENABLE_WIFI_INTERFACE
++  virtual bool isWiFiEnabled() const { return _interfaceManager->isWiFiEnabled(); }
++  virtual bool isWiFiConnected() const { return _interfaceManager->isWiFiConnected(); }
++  void enableWiFi() { _interfaceManager->enableWiFi(); }
++  void disableWiFi() { _interfaceManager->disableWiFi(); }
++#endif
++
+   virtual void notify(UIEventType t = UIEventType::none) = 0;
+   virtual void loop() = 0;
+ };
+diff --git a/src/helpers/ui/companion-tiny/ScrollingStatusBar.h b/src/helpers/ui/companion-tiny/ScrollingStatusBar.h
+index 9967489f..46b97821 100644
+--- a/src/helpers/ui/companion-tiny/ScrollingStatusBar.h
++++ b/src/helpers/ui/companion-tiny/ScrollingStatusBar.h
+@@ -30,12 +30,25 @@ class ScrollingStatusBar {
+   bool _last_buzzer_quiet;
+   bool _last_gps_on;
+   bool _last_ble_on;
++#ifdef ENABLE_WIFI_INTERFACE
++  uint8_t _last_wifi_state;
++#endif
++#ifdef ENABLE_MQTT_OBSERVER
++  int8_t _last_mqtt_conn;
++#endif
+ 
+ public:
+   ScrollingStatusBar() : _text_width(0), _scroll_x(0), _display_width(72),
+                           _next_scroll(0), _next_update(0), _needs_redraw(true),
+                           _last_batt_mv(0), _last_buzzer_quiet(false),
+-                          _last_gps_on(false), _last_ble_on(false) {
++                          _last_gps_on(false), _last_ble_on(false)
++#ifdef ENABLE_WIFI_INTERFACE
++                          , _last_wifi_state(0)
++#endif
++#ifdef ENABLE_MQTT_OBSERVER
++                          , _last_mqtt_conn(-1)
++#endif
++  {
+     _status[0] = 0;
+     _last_name[0] = 0;
+   }
+@@ -50,12 +63,25 @@ public:
+   // Call periodically to update the status string content.
+   // Only rebuilds if values have changed or update interval has elapsed.
+   void update(DisplayDriver& display, const char* node_name, uint16_t batt_millivolts,
+-              bool buzzer_quiet, bool gps_on, bool ble_on) {
++              bool buzzer_quiet, bool gps_on, bool ble_on
++#ifdef ENABLE_WIFI_INTERFACE
++              , uint8_t wifi_state = 0
++#endif
++#ifdef ENABLE_MQTT_OBSERVER
++              , int8_t mqtt_conn = -1
++#endif
++  ) {
+ 
+     bool changed = (batt_millivolts != _last_batt_mv)
+                 || (buzzer_quiet != _last_buzzer_quiet)
+                 || (gps_on != _last_gps_on)
+                 || (ble_on != _last_ble_on)
++#ifdef ENABLE_WIFI_INTERFACE
++                || (wifi_state != _last_wifi_state)
++#endif
++#ifdef ENABLE_MQTT_OBSERVER
++                || (mqtt_conn != _last_mqtt_conn)
++#endif
+                 || (strcmp(node_name, _last_name) != 0);
+ 
+     if (!changed) return;
+@@ -67,9 +93,16 @@ public:
+     _last_buzzer_quiet = buzzer_quiet;
+     _last_gps_on = gps_on;
+     _last_ble_on = ble_on;
++#ifdef ENABLE_WIFI_INTERFACE
++    _last_wifi_state = wifi_state;
++#endif
++#ifdef ENABLE_MQTT_OBSERVER
++    _last_mqtt_conn = mqtt_conn;
++#endif
+ 
+     float volts = batt_millivolts / 1000.0f;
+ 
++    #if ENV_INCLUDE_GPS == 1
+     snprintf(_status, sizeof(_status),
+       "%s" STATUS_BAR_SEPARATOR
+       "%.2fV" STATUS_BAR_SEPARATOR
+@@ -83,6 +116,43 @@ public:
+       gps_on ? "ON" : "OFF",
+       ble_on ? "ON" : "OFF"
+     );
++    #elif defined(ENABLE_WIFI_INTERFACE) && defined(ENABLE_MQTT_OBSERVER)
++    const char* wifi_str = (wifi_state == 2) ? "CONN" : (wifi_state == 1 ? "ON" : "OFF");
++    snprintf(_status, sizeof(_status),
++      "%s" STATUS_BAR_SEPARATOR
++      "BUZ:%s" STATUS_BAR_SEPARATOR
++      "WIFI:%s" STATUS_BAR_SEPARATOR
++      "MQTT:%d/4"
++      " - ",
++      node_name,
++      buzzer_quiet ? "OFF" : "ON",
++      wifi_str,
++      (int)(mqtt_conn < 0 ? 0 : mqtt_conn)
++    );
++    #elif defined(ENABLE_WIFI_INTERFACE)
++    const char* wifi_str = (wifi_state == 2) ? "CONN" : (wifi_state == 1 ? "ON" : "OFF");
++    snprintf(_status, sizeof(_status),
++      "%s" STATUS_BAR_SEPARATOR
++      "BUZ:%s" STATUS_BAR_SEPARATOR
++      "BLE:%s" STATUS_BAR_SEPARATOR
++      "WIFI:%s"
++      " - ",
++      node_name,
++      buzzer_quiet ? "OFF" : "ON",
++      ble_on ? "ON" : "OFF",
++      wifi_str
++    );
++    #else
++    snprintf(_status, sizeof(_status),
++      "%s" STATUS_BAR_SEPARATOR
++      "BUZ:%s" STATUS_BAR_SEPARATOR
++      "BLE:%s"
++      " - ",  // trailing gap before the text loops
++      node_name,
++      buzzer_quiet ? "OFF" : "ON",
++      ble_on ? "ON" : "OFF"
++    );
++    #endif
+ 
+     display.setTextSize(1);
+     _text_width = display.getTextWidth(_status);
+diff --git a/src/helpers/ui/companion-tiny/UITask.cpp b/src/helpers/ui/companion-tiny/UITask.cpp
+index 612941a3..9c34eb82 100644
+--- a/src/helpers/ui/companion-tiny/UITask.cpp
++++ b/src/helpers/ui/companion-tiny/UITask.cpp
+@@ -6,6 +6,10 @@
+ #ifdef ENABLE_WIFI_INTERFACE
+   #include <WiFi.h>
+ #endif
++#ifdef ENABLE_MQTT_OBSERVER
++  #include <helpers/wifi/MqttObserverManager.h>
++  extern MqttObserverManager mqtt_observer;
++#endif
+ 
+ #ifndef AUTO_OFF_MILLIS
+   #define AUTO_OFF_MILLIS     15000   // 15 seconds
+@@ -56,27 +60,27 @@ public:
+ 
+   int render(DisplayDriver& display) override {
+     if (millis() < version_after) {
+-    // meshcore logo
+-    display.setColor(UIColor::corp_blue);
+-    int logoWidth = 72;
+-    display.drawXbm(0, 0, meshcore_logo, 72, 36);
++      // meshcore logo
++      display.setColor(UIColor::corp_blue);
++      int logo_x = (display.width() - 72) / 2;
++      int logo_y = (display.height() - 36) / 2;
++      display.drawXbm(logo_x, logo_y, meshcore_logo, 72, 36);
+     } else {
++      // meshcore website
++      const char* website = "meshcore.io";
++      display.setColor(UIColor::primary_txt);
++      display.setTextSize(1);
++      uint16_t websiteWidth = display.getTextWidth(website);
++      display.setCursor((display.width() - websiteWidth) / 2, (display.height() <= 48) ? 10 : 9);
++      display.print(website);
+ 
+-    // meshcore website
+-    const char* website = "meshcore.io";
+-    display.setColor(UIColor::primary_txt);
+-    display.setTextSize(1);
+-    uint16_t websiteWidth = display.getTextWidth(website);
+-    display.setCursor((display.width() - websiteWidth) / 2, 9);
+-    display.print(website);
+-
+-    // version info
+-    display.setTextSize(1);
+-    display.drawTextCentered(display.width()/2, 18, _version_info);
+-
+-    display.setColor(UIColor::secondary_txt);
+-    display.setTextSize(1);
+-    display.drawTextCentered(display.width()/2, 27, _build_date);
++      // version info
++      display.setTextSize(1);
++      display.drawTextCentered(display.width()/2, (display.height() <= 48) ? 21 : 18, _version_info);
++
++      display.setColor(UIColor::secondary_txt);
++      display.setTextSize(1);
++      display.drawTextCentered(display.width()/2, (display.height() <= 48) ? 32 : 27, _build_date);
+     }
+     return 1000;
+   }
+@@ -98,7 +102,12 @@ class HomeScreen : public UIScreen {
+     FIRST,
+     RECENT,
+     RADIO,
++#ifdef BLE_PIN_CODE
+     BLUETOOTH,
++#endif
++#ifdef ENABLE_WIFI_INTERFACE
++    WIFI,
++#endif
+     ADVERT,
+ #if ENV_INCLUDE_GPS == 1
+     GPS,
+@@ -173,46 +182,87 @@ public:
+     char tmp[80];
+ 
+     if (_page == HomePage::FIRST) {
+-      // // node name
+-      // display.setTextSize(1);
+-      // display.setColor(DisplayDriver::GREEN);
+-      // char filtered_name[sizeof(_node_prefs->node_name)];
+-      // display.translateUTF8ToBlocks(filtered_name, _node_prefs->node_name, sizeof(filtered_name));
+-      // display.setCursor(0, 0);
+-      // display.print(filtered_name);
+-
++      if (display.width() <= 64) {
++        display.setColor(UIColor::primary_txt);
++        display.setTextSize(1);
++        sprintf(tmp, "MSG: %d", _task->getMsgCount());
++        display.setCursor(2, 11);
++        display.print(tmp);
+ 
+-      display.setColor(UIColor::primary_txt);
+-      display.setTextSize(2);
+-      sprintf(tmp, "MSG: %d", _task->getMsgCount());
+-      display.setCursor(0, 10);
+-      display.print(tmp);
++        if (_task->getBLEPin() != 0) {
++          sprintf(tmp, "PIN:%06d", _task->getBLEPin());
++          display.drawTextCentered(display.width() / 2, 23, tmp);
++        }
++#ifdef ENABLE_MQTT_OBSERVER
++        else {
++          sprintf(tmp, "MQTT:%d/4", mqtt_observer.getConnectedCount());
++          display.drawTextCentered(display.width() / 2, 23, tmp);
++        }
++#endif
+ 
+-      sprintf(tmp, "BATT: %.2fV", _task->getCachedBattMV() / 1000.0f);
+-      display.setCursor(0, 19);
+-      display.print(tmp);
++        if (_task->isBluetoothConnected()) {
++          display.setColor(UIColor::warning_txt);
++          display.drawTextCentered(display.width() / 2, 35, "Connected");
++        } else if (_task->hasConnection()) {
++          display.setColor(UIColor::warning_txt);
++          display.drawTextCentered(display.width() / 2, 35, "USB Link");
++#ifdef ENABLE_WIFI_INTERFACE
++        } else if (_task->isWiFiConnected()) {
++          display.setColor(UIColor::primary_txt);
++          display.drawTextCentered(display.width() / 2, 35, "WIFI:CONN");
++        } else if (_task->isWiFiEnabled()) {
++          display.setColor(UIColor::warning_txt);
++          display.drawTextCentered(display.width() / 2, 35, "WIFI: ON");
++        } else {
++          display.setColor(UIColor::secondary_txt);
++          display.drawTextCentered(display.width() / 2, 35, "WIFI: OFF");
++#elif defined(BLE_PIN_CODE)
++        } else if (!_task->isBluetoothEnabled()) {
++          display.setColor(UIColor::secondary_txt);
++          display.drawTextCentered(display.width() / 2, 35, "BLE: OFF");
++        } else {
++          display.setColor(UIColor::warning_txt);
++          display.drawTextCentered(display.width() / 2, 35, "BLE Ready");
++#else
++        } else {
++          display.setColor(UIColor::secondary_txt);
++          display.drawTextCentered(display.width() / 2, 35, "USB Ready");
++#endif
++        }
++      } else {
++        display.setColor(UIColor::primary_txt);
++        display.setTextSize(2);
++        sprintf(tmp, "MSG: %d", _task->getMsgCount());
++        display.setCursor(0, 10);
++        display.print(tmp);
+ 
+-      #ifdef ENABLE_WIFI_INTERFACE
+-        IPAddress ip = WiFi.localIP();
+-        snprintf(tmp, sizeof(tmp), "IP: %d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
+-        display.setTextSize(1);
+-        display.drawTextCentered(display.width() / 2, 54, tmp);
+-      #endif
+-      if (_task->hasConnection()) {
+-        display.setColor(UIColor::warning_txt);
+-        display.setTextSize(1);
+-        display.drawTextCentered(display.width() / 2, display.height()-8, "< Connected >");
++        sprintf(tmp, "BATT: %.2fV", _task->getCachedBattMV() / 1000.0f);
++        display.setCursor(0, 19);
++        display.print(tmp);
+ 
+-      } else if (_task->getBLEPin() != 0) { // BT pin
+-        display.setColor(UIColor::warning_txt);
+-        display.setTextSize(2);
+-        sprintf(tmp, "Pin:%d", _task->getBLEPin());
+-        display.drawTextCentered(display.width() / 2, display.height()-8, tmp);
++        #ifdef ENABLE_WIFI_INTERFACE
++          IPAddress ip = WiFi.localIP();
++          snprintf(tmp, sizeof(tmp), "IP: %d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
++          display.setTextSize(1);
++          display.drawTextCentered(display.width() / 2, 54, tmp);
++        #endif
++        if (_task->hasConnection()) {
++          display.setColor(UIColor::warning_txt);
++          display.setTextSize(1);
++          display.drawTextCentered(display.width() / 2, display.height()-8, "< Connected >");
++
++        } else if (_task->getBLEPin() != 0) { // BT pin
++          display.setColor(UIColor::warning_txt);
++          display.setTextSize(2);
++          sprintf(tmp, "Pin:%d", _task->getBLEPin());
++          display.drawTextCentered(display.width() / 2, display.height()-8, tmp);
++        }
+       }
+     } else if (_page == HomePage::RECENT) {
+       display.setColor(UIColor::primary_txt);
+-      int y = 8;
+-      for (int i = 0, k = recent_next_idx; i < UI_RECENT_LIST_SIZE; i++, y += 11, k = (k + 1) % UI_RECENT_LIST_SIZE) {
++      int y = (display.height() <= 48) ? 10 : 8;
++      int y_step = (display.height() <= 48) ? 9 : 11;
++      for (int i = 0, k = recent_next_idx; i < UI_RECENT_LIST_SIZE; i++, y += y_step, k = (k + 1) % UI_RECENT_LIST_SIZE) {
+         auto a = &recent[k];
+         if (a->name[0] == 0) continue;  // empty slot
+         int secs = _rtc->getCurrentTime() - a->recv_timestamp;
+@@ -236,36 +286,125 @@ public:
+     } else if (_page == HomePage::RADIO) {
+       display.setColor(UIColor::primary_txt);
+       display.setTextSize(1);
+-      // frequency and spreading factor
+-      display.setCursor(0, 8);
+-      sprintf(tmp, "FQ %06.3f", _node_prefs->freq);
+-      display.print(tmp);
+-      sprintf(tmp, "SF%d", _node_prefs->sf);
+-      display.drawTextRightAlign(display.width(), 8, tmp);
+-      // bandwidth and coding rate
+-      display.setCursor(0, 17);
+-      sprintf(tmp, "BW %03.2f", _node_prefs->bw);
+-      display.print(tmp);
+-      sprintf(tmp, "CR%d", _node_prefs->cr);
+-      display.drawTextRightAlign(display.width(), 17, tmp);
+-      // tx power and noise floor
+-      display.setCursor(0, 26);
+-      sprintf(tmp, "NF %ddB", radio_driver.getNoiseFloor());
+-      display.print(tmp);
+-      sprintf(tmp, "TX%d", _node_prefs->tx_power_dbm);
+-      display.drawTextRightAlign(display.width(), 26, tmp);
++      if (display.width() <= 64) {
++        display.setCursor(0, 8);
++        sprintf(tmp, "%.2f", _node_prefs->freq);
++        display.print(tmp);
++        sprintf(tmp, "SF%d", _node_prefs->sf);
++        display.drawTextRightAlign(display.width() - 1, 8, tmp);
++
++        display.setCursor(0, 16);
++        sprintf(tmp, "BW:%.0f", _node_prefs->bw);
++        display.print(tmp);
++        sprintf(tmp, "CR%d", _node_prefs->cr);
++        display.drawTextRightAlign(display.width() - 1, 16, tmp);
++
++        display.setCursor(0, 24);
++        sprintf(tmp, "TX:%ddBm", _node_prefs->tx_power_dbm);
++        display.print(tmp);
++
++        display.setCursor(0, 32);
++        sprintf(tmp, "NF:%ddB", radio_driver.getNoiseFloor());
++        display.print(tmp);
++
++        display.setCursor(0, 40);
++        sprintf(tmp, "BAT:%.2fV", _task->getCachedBattMV() / 1000.0f);
++        display.print(tmp);
++      } else {
++        // frequency and spreading factor
++        display.setCursor(0, 8);
++        sprintf(tmp, "FQ %06.3f", _node_prefs->freq);
++        display.print(tmp);
++        sprintf(tmp, "SF%d", _node_prefs->sf);
++        display.drawTextRightAlign(display.width(), 8, tmp);
++        // bandwidth and coding rate
++        display.setCursor(0, 17);
++        sprintf(tmp, "BW %03.2f", _node_prefs->bw);
++        display.print(tmp);
++        sprintf(tmp, "CR%d", _node_prefs->cr);
++        display.drawTextRightAlign(display.width(), 17, tmp);
++        // tx power and noise floor
++        display.setCursor(0, 26);
++        sprintf(tmp, "NF %ddB", radio_driver.getNoiseFloor());
++        display.print(tmp);
++        sprintf(tmp, "TX%d", _node_prefs->tx_power_dbm);
++        display.drawTextRightAlign(display.width(), 26, tmp);
++      }
+ 
++#ifdef BLE_PIN_CODE
+     } else if (_page == HomePage::BLUETOOTH) {
+       display.setColor(UIColor::corp_blue);
+       display.drawXbm((display.width() - 32) / 2, 8,
+           _task->isBluetoothEnabled() ? bluetooth_on : bluetooth_off,
+           32, 32);
+       display.setTextSize(1);
+-      // display.drawTextCentered(display.width() / 2, 40 - 11, "toggle: " PRESS_LABEL);
++      if (!_task->isBluetoothEnabled()) {
++        display.setColor(UIColor::secondary_txt);
++        display.drawTextCentered(display.width() / 2, 40, "BLE: OFF");
++      } else if (_task->isBluetoothConnected()) {
++        display.setColor(UIColor::primary_txt);
++        display.drawTextCentered(display.width() / 2, 40, "Connected");
++      } else if (_task->getBLEPin() != 0) {
++        display.setColor(UIColor::warning_txt);
++        sprintf(tmp, "PIN:%06d", _task->getBLEPin());
++        display.drawTextCentered(display.width() / 2, 40, tmp);
++      } else {
++        display.setColor(UIColor::primary_txt);
++        display.drawTextCentered(display.width() / 2, 40, "BLE: ON");
++      }
++#endif
++#ifdef ENABLE_WIFI_INTERFACE
++    } else if (_page == HomePage::WIFI) {
++      bool wifi_on_state = _task->isWiFiEnabled();
++      bool wifi_connected = _task->isWiFiConnected();
++      const char* ssid = _node_prefs->getWifiSSID();
++
++      if (wifi_connected) {
++        display.setColor(UIColor::primary_txt);
++        display.setTextSize(1);
++        display.drawTextCentered(display.width() / 2, 8, "WiFi: Connected");
++
++        display.setColor(UIColor::secondary_txt);
++        display.drawTextCentered(display.width() / 2, 18, ssid[0] ? ssid : "Connected");
++
++        IPAddress ip = WiFi.localIP();
++        display.setColor(UIColor::warning_txt);
++        if (display.width() <= 64) {
++          char ip_line1[24];
++          char ip_line2[24];
++          snprintf(ip_line1, sizeof(ip_line1), "%d.%d.", ip[0], ip[1]);
++          snprintf(ip_line2, sizeof(ip_line2), "%d.%d:5000", ip[2], ip[3]);
++          display.drawTextCentered(display.width() / 2, 28, ip_line1);
++          display.drawTextCentered(display.width() / 2, 38, ip_line2);
++        } else {
++          char ip_full[32];
++          snprintf(ip_full, sizeof(ip_full), "%d.%d.%d.%d:5000", ip[0], ip[1], ip[2], ip[3]);
++          display.drawTextCentered(display.width() / 2, 30, ip_full);
++        }
++      } else {
++        display.setColor(UIColor::corp_blue);
++        display.drawXbm((display.width() - 32) / 2, 8,
++            wifi_on_state ? wifi_on : wifi_off,
++            32, 32);
++        display.setTextSize(1);
++        if (!wifi_on_state) {
++          display.setColor(UIColor::secondary_txt);
++          display.drawTextCentered(display.width() / 2, 40, "WIFI: OFF");
++        } else if (!ssid[0]) {
++          display.setColor(UIColor::warning_txt);
++          display.drawTextCentered(display.width() / 2, 40, "No SSID");
++        } else {
++          display.setColor(UIColor::warning_txt);
++          display.drawTextCentered(display.width() / 2, 40, "Connecting");
++        }
++      }
++#endif
+     } else if (_page == HomePage::ADVERT) {
+       display.setColor(UIColor::corp_blue);
+       display.drawXbm((display.width() - 32) / 2, 8, advert_icon, 32, 32);
+-      // display.drawTextCentered(display.width() / 2, 40 - 11, "advert: " PRESS_LABEL);
++      display.setColor(UIColor::primary_txt);
++      display.setTextSize(1);
++      display.drawTextCentered(display.width() / 2, 40, "HOLD: SEND");
+ #if ENV_INCLUDE_GPS == 1
+     } else if (_page == HomePage::GPS) {
+       LocationProvider* nmea = sensors.getLocationProvider();
+@@ -387,10 +526,12 @@ public:
+       display.setColor(UIColor::secondary_txt);
+       display.setTextSize(1);
+       if (_shutdown_init) {
+-        display.drawTextCentered(display.width() / 2, 20, "hibernating...");
++        display.drawTextCentered(display.width() / 2, 20, "Turning off...");
+       } else {
+         display.drawXbm((display.width() - 32) / 2, 8, power_icon, 32, 32);
+-        // display.drawTextCentered(display.width() / 2, 40 - 11, "hibernate:" PRESS_LABEL);
++        display.setColor(UIColor::primary_txt);
++        display.setTextSize(1);
++        display.drawTextCentered(display.width() / 2, 40, "HOLD: OFF");
+       }
+     }
+     return 5000;   // next render after 5000 ms
+@@ -408,6 +549,7 @@ public:
+       }
+       return true;
+     }
++#ifdef BLE_PIN_CODE
+     if (c == KEY_ENTER && _page == HomePage::BLUETOOTH) {
+       if (_task->isBluetoothEnabled()) {  // toggle Bluetooth on/off
+         _task->disableBluetooth();
+@@ -416,6 +558,18 @@ public:
+       }
+       return true;
+     }
++#endif
++#ifdef ENABLE_WIFI_INTERFACE
++    if (c == KEY_ENTER && _page == HomePage::WIFI) {
++      _task->toggleWiFi();
++      if (_task->isWiFiEnabled()) {
++        _task->showAlert("WiFi ON", 800);
++      } else {
++        _task->showAlert("WiFi OFF", 800);
++      }
++      return true;
++    }
++#endif
+     if (c == KEY_ENTER && _page == HomePage::ADVERT) {
+       _task->notify(UIEventType::ack);
+       mesh::Packet* pkt;
+@@ -503,6 +657,9 @@ void UITask::showAlert(const char* text, int duration_millis) {
+ }
+ 
+ void UITask::notify(UIEventType t) {
++  if (hasConnection() && (t == UIEventType::contactMessage || t == UIEventType::channelMessage || t == UIEventType::newContactMessage)) {
++    return;
++  }
+ #if defined(PIN_BUZZER)
+ switch(t){
+   case UIEventType::contactMessage:
+@@ -733,7 +890,14 @@ void UITask::loop() {
+         _cached_batt_mv,
+         isBuzzerQuiet(),
+         getGPSState(),
+-        isBluetoothEnabled());
++        isBluetoothEnabled()
++#ifdef ENABLE_WIFI_INTERFACE
++        , isWiFiConnected() ? 2 : (isWiFiEnabled() ? 1 : 0)
++#endif
++#ifdef ENABLE_MQTT_OBSERVER
++        , (int8_t)mqtt_observer.getConnectedCount()
++#endif
++        );
+ 
+     bool status_dirty = _statusBar.needsRedraw();
+     bool content_dirty = (millis() >= _next_refresh && curr);
+@@ -893,3 +1057,35 @@ void UITask::toggleBuzzer() {
+     _next_refresh = 0;  // trigger refresh
+   #endif
+ }
++
++#ifdef ENABLE_WIFI_INTERFACE
++bool UITask::isWiFiEnabled() const {
++  return _node_prefs ? _node_prefs->wifi_enabled : false;
++}
++
++bool UITask::isWiFiConnected() const {
++  return (WiFi.status() == WL_CONNECTED);
++}
++
++void UITask::toggleWiFi() {
++  if (!_node_prefs) return;
++  bool new_state = !_node_prefs->wifi_enabled;
++  _node_prefs->wifi_enabled = new_state ? 1 : 0;
++  the_mesh->savePrefs();
++
++  if (new_state) {
++    const char* ssid = _node_prefs->getWifiSSID();
++    if (ssid[0]) {
++      WiFi.mode(WIFI_STA);
++      WiFi.setAutoReconnect(true);
++      WiFi.begin(ssid, _node_prefs->wifi_pwd);
++    }
++    enableWiFi();
++  } else {
++    WiFi.disconnect(true);
++    WiFi.mode(WIFI_OFF);
++    disableWiFi();
++  }
++  _next_refresh = 0;
++}
++#endif
+diff --git a/src/helpers/ui/companion-tiny/UITask.h b/src/helpers/ui/companion-tiny/UITask.h
+index c45b83b6..650f086a 100644
+--- a/src/helpers/ui/companion-tiny/UITask.h
++++ b/src/helpers/ui/companion-tiny/UITask.h
+@@ -101,10 +101,20 @@ public:
+ #endif
+   }
+ 
++  bool hasConnection() const override {
++    return (_interfaceManager && _interfaceManager->isConnected()) || (the_mesh && the_mesh->isAppConnected());
++  }
++
+   void toggleBuzzer();
+   bool getGPSState();
+   void toggleGPS();
+ 
++#ifdef ENABLE_WIFI_INTERFACE
++  bool isWiFiEnabled() const override;
++  bool isWiFiConnected() const override;
++  void toggleWiFi();
++#endif
++
+   // MeshEventListener
+   void onMessageRecv(mesh::Packet *pkt, const ContactInfo &from, uint8_t txt_type, uint32_t sender_timestamp, const char* text) override;
+   void onChannelMessageRecv(mesh::Packet *pkt, ChannelDetails& channel_details, const char* text) override;
+diff --git a/src/helpers/ui/companion-tiny/u8g2_icons.h b/src/helpers/ui/companion-tiny/u8g2_icons.h
+index ec5ac21c..89e02ed0 100644
+--- a/src/helpers/ui/companion-tiny/u8g2_icons.h
++++ b/src/helpers/ui/companion-tiny/u8g2_icons.h
+@@ -101,4 +101,42 @@ static const uint8_t advert_icon[] = {
+ 
+ // 'muted, 8x8px, horizontal
+ static const uint8_t muted_icon[] = {
+-  0x20, 0x6a, 0xea, 0xe4, 0xe4, 0xea, 0x6a, 0x20 };
+\ No newline at end of file
++  0x20, 0x6a, 0xea, 0xe4, 0xe4, 0xea, 0x6a, 0x20 };
++
++// wifi_on, 32x32px, horizontal, XBM LSB-first
++static const uint8_t wifi_on[] = {
++   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++   0x00, 0xfc, 0x3f, 0x00, 0x80, 0xff, 0xff, 0x01,
++   0xe0, 0x0f, 0xf0, 0x07, 0xf0, 0x01, 0x80, 0x0f,
++   0x78, 0x00, 0x00, 0x1e, 0x3c, 0x00, 0x00, 0x3c,
++   0x0e, 0xf8, 0x1f, 0x70, 0x04, 0xfe, 0x7f, 0x20,
++   0x80, 0x1f, 0xf8, 0x01, 0xc0, 0x03, 0xc0, 0x03,
++   0xe0, 0x01, 0x80, 0x07, 0xc0, 0x00, 0x00, 0x03,
++   0x00, 0xf0, 0x0f, 0x00, 0x00, 0xf8, 0x1f, 0x00,
++   0x00, 0x3c, 0x3c, 0x00, 0x00, 0x08, 0x10, 0x00,
++   0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x01, 0x00,
++   0x00, 0xc0, 0x03, 0x00, 0x00, 0xc0, 0x03, 0x00,
++   0x00, 0xc0, 0x03, 0x00, 0x00, 0x80, 0x01, 0x00,
++   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
++
++// wifi_off, 32x32px, horizontal, XBM LSB-first
++static const uint8_t wifi_off[] = {
++   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++   0x10, 0x00, 0x00, 0x00, 0x30, 0x00, 0x00, 0x00,
++   0x70, 0x00, 0x00, 0x00, 0xe0, 0x00, 0x00, 0x00,
++   0xc0, 0x01, 0x00, 0x00, 0x80, 0xff, 0x3f, 0x00,
++   0x80, 0xff, 0xff, 0x01, 0xe0, 0x0f, 0xf0, 0x07,
++   0xf0, 0x1d, 0x80, 0x0f, 0x78, 0x38, 0x00, 0x1e,
++   0x3c, 0x70, 0x00, 0x3c, 0x0e, 0xf8, 0x1f, 0x70,
++   0x04, 0xfe, 0x7f, 0x20, 0x80, 0x9f, 0xfb, 0x01,
++   0xc0, 0x03, 0xc7, 0x03, 0xe0, 0x01, 0x8e, 0x07,
++   0xc0, 0x00, 0x1c, 0x03, 0x00, 0xf0, 0x3f, 0x00,
++   0x00, 0xf8, 0x7f, 0x00, 0x00, 0x3c, 0xfc, 0x00,
++   0x00, 0x08, 0xd0, 0x01, 0x00, 0x00, 0x80, 0x03,
++   0x00, 0x80, 0x01, 0x07, 0x00, 0xc0, 0x03, 0x0e,
++   0x00, 0xc0, 0x03, 0x0c, 0x00, 0xc0, 0x03, 0x08,
++   0x00, 0x80, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
++   0x00, 0x00, 0x00, 0x00 };
+\ No newline at end of file
+diff --git a/variants/m5stack_unit_c6l/UnitC6LBoard.cpp b/variants/m5stack_unit_c6l/UnitC6LBoard.cpp
+index ab192ebe..4e036548 100644
+--- a/variants/m5stack_unit_c6l/UnitC6LBoard.cpp
++++ b/variants/m5stack_unit_c6l/UnitC6LBoard.cpp
+@@ -1,10 +1,112 @@
+ #include <Arduino.h>
++#include <Wire.h>
++#include <SPI.h>
++#include <helpers/ui/DisplayDriver.h>
+ #include "target.h"
+ 
+-UnitC6LBoard board;
++// Color scheme for monochrome OLED display (SSD1306)
++ColorVal UIColor::window_bkg = 0;   // Black
++ColorVal UIColor::title_bkg = 0;    // Black
++ColorVal UIColor::title_txt = 1;    // White
++ColorVal UIColor::primary_txt = 1;  // White
++ColorVal UIColor::secondary_txt = 1;// White
++ColorVal UIColor::warning_txt = 1;  // White
++ColorVal UIColor::popup_bkg = 0;    // Black
++ColorVal UIColor::popup_txt = 1;    // White
++ColorVal UIColor::corp_blue = 1;    // White
++
++// PI4IOE5V6408 registers & address
++#define PI4IO_M_ADDR 0x43
++#define PI4IO_REG_CHIP_RESET 0x01
++#define PI4IO_REG_IO_DIR 0x03
++#define PI4IO_REG_OUT_SET 0x05
++#define PI4IO_REG_OUT_H_IM 0x07
++#define PI4IO_REG_IN_DEF_STA 0x09
++#define PI4IO_REG_PULL_EN 0x0B
++#define PI4IO_REG_PULL_SEL 0x0D
++#define PI4IO_REG_IN_STA 0x0F
++#define PI4IO_REG_INT_MASK 0x11
++#define PI4IO_REG_IRQ_STA 0x13
++
++static void pi4io_write(uint8_t reg, uint8_t val) {
++  Wire.beginTransmission(PI4IO_M_ADDR);
++  Wire.write(reg);
++  Wire.write(val);
++  Wire.endTransmission();
++}
++
++static uint8_t pi4io_read(uint8_t reg) {
++  Wire.beginTransmission(PI4IO_M_ADDR);
++  Wire.write(reg);
++  Wire.endTransmission();
++  Wire.requestFrom((uint8_t)PI4IO_M_ADDR, (uint8_t)1);
++  return Wire.available() ? Wire.read() : 0;
++}
+ 
+ #if defined(P_LORA_SCLK)
+   static SPIClass spi(0);
++#endif
++
++void UnitC6LBoard::begin() {
++  ESP32Board::begin();
++
++  // Set SPI chip selects HIGH before any SPI transactions occur to prevent bus contention
++  pinMode(P_LORA_NSS, OUTPUT);
++  digitalWrite(P_LORA_NSS, HIGH); // LoRa SX1262 CS (GPIO 23)
++  pinMode(6, OUTPUT);
++  digitalWrite(6, HIGH);          // OLED SSD1306 CS (GPIO 6)
++
++  // Release OLED Display from hardware reset (GPIO 15)
++  pinMode(15, OUTPUT);
++  digitalWrite(15, HIGH);
++
++  // Turn off NeoPixel LED on GPIO 2
++  neopixelWrite(2, 0, 0, 0);
++
++  // Onboard I2C is GPIO 10 (SDA), GPIO 8 (SCL)
++  Wire.begin(10, 8);
++
++  // Initialize PI4IOE5V6408 expander
++  pi4io_write(PI4IO_REG_CHIP_RESET, 0xFF);
++  delay(10);
++  // P5 (SX_LNA_EN), P6 (SX_ANT_SW), P7 (SX_NRST) as outputs (1); P0..P4 as inputs (0)
++  pi4io_write(PI4IO_REG_IO_DIR, 0b11100000);
++  delay(10);
++  pi4io_write(PI4IO_REG_OUT_H_IM, 0b00011100);
++  delay(10);
++  pi4io_write(PI4IO_REG_PULL_SEL, 0b11100011);
++  delay(10);
++  pi4io_write(PI4IO_REG_PULL_EN, 0b11100011);
++  delay(10);
++  pi4io_write(PI4IO_REG_IN_DEF_STA, 0b00000011);
++  delay(10);
++  pi4io_write(PI4IO_REG_INT_MASK, 0b11111100);
++  delay(10);
++
++  // Clean hardware reset of SX1262: hold P7 LOW for 100ms, then release HIGH with LNA & ANT_SW active
++  pi4io_write(PI4IO_REG_OUT_SET, 0b01100000); // P7 LOW (in reset), P6=1 (ANT_SW), P5=1 (LNA_EN)
++  delay(100);
++  pi4io_write(PI4IO_REG_OUT_SET, 0b11100000); // P7 HIGH (release reset), P6=1, P5=1
++  delay(50);
++  pi4io_read(PI4IO_REG_IRQ_STA); // clear any pending IRQ
++
++  // Initialize shared SPI pins early so display and radio both have bus access
++#if defined(P_LORA_SCLK)
++  spi.begin(P_LORA_SCLK, P_LORA_MISO, P_LORA_MOSI);
++#endif
++
++  // Starting audio beep on Buzzer (GPIO 11)
++#ifdef PIN_BUZZER
++  pinMode(PIN_BUZZER, OUTPUT);
++  tone(PIN_BUZZER, 2000, 80);
++  delay(100);
++  tone(PIN_BUZZER, 3000, 120);
++#endif
++}
++
++UnitC6LBoard board;
++
++#if defined(P_LORA_SCLK)
+   RADIO_CLASS radio = new Module(P_LORA_NSS, P_LORA_DIO_1, P_LORA_RESET, P_LORA_BUSY, spi);
+ #else
+   RADIO_CLASS radio = new Module(P_LORA_NSS, P_LORA_DIO_1, P_LORA_RESET, P_LORA_BUSY);
+@@ -16,20 +118,104 @@ ESP32RTCClock fallback_clock;
+ AutoDiscoverRTCClock rtc_clock(fallback_clock);
+ SensorManager sensors;
+ 
++#ifdef DISPLAY_CLASS
++  UnitC6LDisplay display(&spi);
++
++  class UnitC6LButton : public MomentaryButton {
++    unsigned long _down_at;
++    bool _prev_pressed;
++    bool _pending_click;
++    unsigned long _last_click_time;
++    uint8_t _click_count;
++
++  public:
++    UnitC6LButton() : MomentaryButton(9, 1000, true, true),
++      _down_at(0), _prev_pressed(false), _pending_click(false),
++      _last_click_time(0), _click_count(0) {}
++
++    void begin() override {
++      pinMode(9, INPUT_PULLUP);
++      pinMode(3, INPUT_PULLUP);
++    }
++
++    bool isPressed() const {
++      if (digitalRead(9) == LOW) return true;
++      static uint32_t lastCheck = 0;
++      static bool p0_down = false;
++      uint32_t now = millis();
++      if (now - lastCheck >= 20) {
++        lastCheck = now;
++        uint8_t sta = pi4io_read(PI4IO_REG_IN_STA);
++        p0_down = ((sta & 0x01) == 0);
++      }
++      return p0_down;
++    }
++
++    int check(bool repeat_click = false) override {
++      bool pressed = isPressed();
++      int event = BUTTON_EVENT_NONE;
++      uint32_t now = millis();
++
++      if (pressed != _prev_pressed) {
++        if (pressed) {
++          _down_at = now;
++        } else {
++          if (_down_at > 0 && (now - _down_at < 1000)) {
++            _click_count++;
++            _last_click_time = now;
++            _pending_click = true;
++          }
++          _down_at = 0;
++        }
++        _prev_pressed = pressed;
++      }
++
++      if (_down_at > 0 && (now - _down_at >= 1000)) {
++        event = BUTTON_EVENT_LONG_PRESS;
++        _down_at = 0;
++        _click_count = 0;
++        _pending_click = false;
++      } else if (_pending_click && (now - _last_click_time >= 280)) {
++        if (_click_count == 1) event = BUTTON_EVENT_CLICK;
++        else if (_click_count == 2) event = BUTTON_EVENT_DOUBLE_CLICK;
++        else if (_click_count >= 3) event = BUTTON_EVENT_TRIPLE_CLICK;
++        _click_count = 0;
++        _pending_click = false;
++      }
++      return event;
++    }
++  };
++
++  static UnitC6LButton _impl_user_btn;
++  MomentaryButton& user_btn = _impl_user_btn;
++  UITask ui_task(&board, &display);
++#endif
++
+ bool radio_init() {
+   fallback_clock.begin();
+   rtc_clock.begin(Wire);
+ 
+ #if defined(P_LORA_SCLK)
+   spi.begin(P_LORA_SCLK, P_LORA_MISO, P_LORA_MOSI);
+-  return radio.std_init(&spi);
++  bool ok = radio.std_init(&spi);
+ #else
+-  return radio.std_init();
++  bool ok = radio.std_init();
++#endif
++
++  if (!ok) {
++    neopixelWrite(2, 64, 0, 0); // Red LED alert to indicate radio init failure
++#ifdef DISPLAY_CLASS
++    display.startFrame();
++    display.setTextSize(1);
++    display.drawTextCentered(display.width() / 2, 12, "RADIO INIT");
++    display.drawTextCentered(display.width() / 2, 28, "FAILED!");
++    display.endFrame();
+ #endif
++  }
++  return ok;
+ }
+ 
+ mesh::LocalIdentity radio_new_identity() {
+   RadioNoiseListener rng(radio);
+-  return mesh::LocalIdentity(&rng);  // create new random identity
++  return mesh::LocalIdentity(&rng);
+ }
+-
+diff --git a/variants/m5stack_unit_c6l/UnitC6LBoard.h b/variants/m5stack_unit_c6l/UnitC6LBoard.h
+index a4ea3ee6..8735ee53 100644
+--- a/variants/m5stack_unit_c6l/UnitC6LBoard.h
++++ b/variants/m5stack_unit_c6l/UnitC6LBoard.h
+@@ -5,11 +5,13 @@
+ 
+ class UnitC6LBoard : public ESP32Board {
+ public:
+-  void begin() {
+-    ESP32Board::begin();
+-  }
++  void begin();
+ 
+   const char* getManufacturerName() const override {
+-    return "Unit C6L";
++    return "M5Stack Unit C6L";
++  }
++
++  bool isExternalPowered() override {
++    return false;
+   }
+ };
+diff --git a/variants/m5stack_unit_c6l/platformio.ini b/variants/m5stack_unit_c6l/platformio.ini
+index 4d67aa6e..45a01432 100644
+--- a/variants/m5stack_unit_c6l/platformio.ini
++++ b/variants/m5stack_unit_c6l/platformio.ini
+@@ -7,7 +7,9 @@ build_flags =
+   ${esp32c6_base.build_flags}
+   ${sensor_base.build_flags}
+   -I variants/m5stack_unit_c6l
+-  -D P_LORA_TX_LED=15
++  -D ARDUINO_USB_CDC_ON_BOOT=1
++  -D ARDUINO_USB_MODE=1
++  -D P_LORA_TX_NEOPIXEL_LED=2
+   -D P_LORA_SCLK=20
+   -D P_LORA_MISO=22
+   -D P_LORA_MOSI=21
+@@ -16,11 +18,11 @@ build_flags =
+   -D P_LORA_BUSY=19
+   -D P_LORA_RESET=-1
+   -D PIN_BUZZER=11
+-  -D PIN_BOARD_SDA=16
+-  -D PIN_BOARD_SCL=17
+-  -D SX126X_RXEN=5
++  -D PIN_BOARD_SDA=10
++  -D PIN_BOARD_SCL=8
+   -D SX126X_DIO2_AS_RF_SWITCH=true
+-  -D SX126X_DIO3_TCXO_VOLTAGE=1.8
++  -D SX126X_DIO3_TCXO_VOLTAGE=3.0
++  -D SX126X_USE_REGULATOR_LDO=true
+   -D SX126X_CURRENT_LIMIT=140
+   -D SX126X_RX_BOOSTED_GAIN=1
+   -D USE_SX1262
+@@ -28,8 +30,7 @@ build_flags =
+   -D WRAPPER_CLASS=CustomSX1262Wrapper
+   -D LORA_TX_POWER=22
+   -D DISABLE_WIFI_OTA=1
+-  -D GPS_RX=4
+-  -D GPS_TX=5
++  -UENV_INCLUDE_GPS
+ build_src_filter = ${esp32c6_base.build_src_filter}
+   +<../variants/m5stack_unit_c6l>
+   +<UnitC6LBoard.cpp>
+@@ -54,6 +55,24 @@ lib_deps =
+   ${M5Stack_Unit_C6L.lib_deps}
+ ;  ${esp32_ota.lib_deps}
+ 
++[env:M5Stack_Unit_C6L_repeater_observer]
++extends = M5Stack_Unit_C6L
++build_src_filter = ${M5Stack_Unit_C6L.build_src_filter}
++  +<../examples/simple_repeater/*.cpp>
++  +<helpers/wifi/MqttObserverManager.cpp>
++build_flags =
++  ${M5Stack_Unit_C6L.build_flags}
++  -D ADVERT_NAME='"Unit C6L Observer"'
++  -D ADVERT_LAT=0.0
++  -D ADVERT_LON=0.0
++  -D ADMIN_PASSWORD='"password"'
++  -D MAX_NEIGHBOURS=50
++  -D ENABLE_MQTT_OBSERVER=1
++  -D MQTT_MAX_PACKET_SIZE=1024
++lib_deps =
++  ${M5Stack_Unit_C6L.lib_deps}
++  knolleary/PubSubClient @ ^2.8
++
+ [env:M5Stack_Unit_C6L_room_server]
+ extends = M5Stack_Unit_C6L
+ build_src_filter = ${M5Stack_Unit_C6L.build_src_filter}
+@@ -74,25 +93,39 @@ lib_deps =
+ [env:M5Stack_Unit_C6L_companion_radio_ble]
+ extends = M5Stack_Unit_C6L
+ build_flags = ${M5Stack_Unit_C6L.build_flags}
++  -I src/helpers/ui
++  -I src/helpers/ui/companion-tiny
++  -D DISPLAY_CLASS=UnitC6LDisplay
++  -D PIN_USER_BTN=9
+   -D MAX_CONTACTS=350
+   -D MAX_GROUP_CHANNELS=40
+   -D BLE_PIN_CODE=123456
+   -D BLE_DEBUG_LOGGING=1
+   -D OFFLINE_QUEUE_SIZE=256
+-;  -D MESH_PACKET_LOGGING=1
+-;  -D MESH_DEBUG=1
++  -D ENABLE_USB_INTERFACE
++;  -D ENABLE_WIFI_INTERFACE
++;  -D WIFI_DEBUG_LOGGING=1
+ build_src_filter = ${M5Stack_Unit_C6L.build_src_filter}
+   +<helpers/esp32/*.cpp>
+   -<helpers/esp32/ESPNOWRadio.cpp>
++;  +<helpers/wifi/*.cpp>
++  +<helpers/ui/buzzer.cpp>
+   +<../examples/companion_radio/*.cpp>
++  +<helpers/ui/companion-tiny/*.cpp>
+ lib_deps =
+   ${M5Stack_Unit_C6L.lib_deps}
+   densaugeo/base64 @ ~1.4.0
+   end2endzone/NonBlockingRTTTL@^1.3.0
++  adafruit/Adafruit SSD1306 @ ^2.5.13
++  adafruit/Adafruit GFX Library @ ^1.11.11
+ 
+ [env:M5Stack_Unit_C6L_companion_radio_usb]
+ extends = M5Stack_Unit_C6L
+ build_flags = ${M5Stack_Unit_C6L.build_flags}
++  -I src/helpers/ui
++  -I src/helpers/ui/companion-tiny
++  -D DISPLAY_CLASS=UnitC6LDisplay
++  -D PIN_USER_BTN=9
+   -D MAX_CONTACTS=350
+   -D MAX_GROUP_CHANNELS=40
+   -D OFFLINE_QUEUE_SIZE=256
+@@ -102,17 +135,46 @@ build_flags = ${M5Stack_Unit_C6L.build_flags}
+ build_src_filter = ${M5Stack_Unit_C6L.build_src_filter}
+   +<helpers/esp32/*.cpp>
+   -<helpers/esp32/ESPNOWRadio.cpp>
++  +<helpers/ui/buzzer.cpp>
+   +<../examples/companion_radio/*.cpp>
++  +<helpers/ui/companion-tiny/*.cpp>
+ lib_deps =
+   ${M5Stack_Unit_C6L.lib_deps}
+   densaugeo/base64 @ ~1.4.0
+   end2endzone/NonBlockingRTTTL@^1.3.0
++  adafruit/Adafruit SSD1306 @ ^2.5.13
++  adafruit/Adafruit GFX Library @ ^1.11.11
+ 
+-[env:M5Stack_Unit_C6L_kiss_modem]
++[env:M5Stack_Unit_C6L_companion_usb_mqtt]
+ extends = M5Stack_Unit_C6L
+ build_flags = ${M5Stack_Unit_C6L.build_flags}
+-  -D ARDUINO_USB_CDC_ON_BOOT=1
+-  -D ARDUINO_USB_MODE=1
++  -I src/helpers/ui
++  -I src/helpers/ui/companion-tiny
++  -D DISPLAY_CLASS=UnitC6LDisplay
++  -D PIN_USER_BTN=9
++  -D MAX_CONTACTS=350
++  -D MAX_GROUP_CHANNELS=40
++  -D OFFLINE_QUEUE_SIZE=256
+   -D ENABLE_USB_INTERFACE
++  -D ENABLE_WIFI_INTERFACE
++  -D ENABLE_MQTT_OBSERVER=1
++  -D MQTT_MAX_PACKET_SIZE=1024
++build_src_filter = ${M5Stack_Unit_C6L.build_src_filter}
++  +<helpers/esp32/*.cpp>
++  -<helpers/esp32/ESPNOWRadio.cpp>
++  +<helpers/wifi/*.cpp>
++  +<helpers/ui/buzzer.cpp>
++  +<../examples/companion_radio/*.cpp>
++  +<helpers/ui/companion-tiny/*.cpp>
++lib_deps =
++  ${M5Stack_Unit_C6L.lib_deps}
++  densaugeo/base64 @ ~1.4.0
++  end2endzone/NonBlockingRTTTL@^1.3.0
++  adafruit/Adafruit SSD1306 @ ^2.5.13
++  adafruit/Adafruit GFX Library @ ^1.11.11
++  knolleary/PubSubClient @ ^2.8
++
++[env:M5Stack_Unit_C6L_kiss_modem]
++extends = M5Stack_Unit_C6L
+ build_src_filter = ${M5Stack_Unit_C6L.build_src_filter}
+   +<../examples/kiss_modem/>
+diff --git a/variants/m5stack_unit_c6l/target.h b/variants/m5stack_unit_c6l/target.h
+index 0a959b97..0008535f 100644
+--- a/variants/m5stack_unit_c6l/target.h
++++ b/variants/m5stack_unit_c6l/target.h
+@@ -9,10 +9,22 @@
+ #include <helpers/AutoDiscoverRTCClock.h>
+ #include <helpers/SensorManager.h>
+ 
++#ifdef DISPLAY_CLASS
++  #include <helpers/ui/MomentaryButton.h>
++  #include "UnitC6LDisplay.h"
++  #include <UITask.h>
++#endif
++
+ extern UnitC6LBoard board;
+ extern WRAPPER_CLASS radio_driver;
+ extern AutoDiscoverRTCClock rtc_clock;
+ extern SensorManager sensors;
+ 
++#ifdef DISPLAY_CLASS
++  extern DISPLAY_CLASS display;
++  extern MomentaryButton& user_btn;
++  extern UITask ui_task;
++#endif
++
+ bool radio_init();
+ mesh::LocalIdentity radio_new_identity();
+\ No newline at end of file

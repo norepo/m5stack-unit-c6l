@@ -188,6 +188,7 @@ SensorManager sensors;
 
   static UnitC6LButton _impl_user_btn;
   MomentaryButton& user_btn = _impl_user_btn;
+  UITask ui_task(&board, &display);
 #endif
 
 bool radio_init() {

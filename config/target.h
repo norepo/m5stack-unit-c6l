@@ -12,6 +12,7 @@
 #ifdef DISPLAY_CLASS
   #include <helpers/ui/MomentaryButton.h>
   #include "UnitC6LDisplay.h"
+  #include <UITask.h>
 #endif
 
 extern UnitC6LBoard board;
@@ -22,6 +23,7 @@ extern SensorManager sensors;
 #ifdef DISPLAY_CLASS
   extern DISPLAY_CLASS display;
   extern MomentaryButton& user_btn;
+  extern UITask ui_task;
 #endif
 
 bool radio_init();
