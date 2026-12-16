@@ -5,7 +5,7 @@
 [![Hardware](https://img.shields.io/badge/Hardware-M5Stack%20Unit%20C6L-orange.svg)](https://m5stack.com)
 [![MCU](https://img.shields.io/badge/MCU-ESP32--C6%20(RISC--V)-blue.svg)](https://espressif.com)
 [![Radio](https://img.shields.io/badge/LoRa-Semtech%20SX1262%20(+22dBm)-green.svg)](https://semtech.com)
-[![MeshCore](https://img.shields.io/badge/MeshCore-v1.18.0%20%2F%20v1.19.0-purple.svg)](https://github.com/meshcore-dev/MeshCore)
+[![MeshCore](https://img.shields.io/badge/MeshCore-v1.19.0-purple.svg)](https://github.com/meshcore-dev/MeshCore)
 
 ---
 
