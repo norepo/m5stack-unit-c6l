@@ -1,8 +1,8 @@
 diff --git a/examples/companion_radio/MyMesh.cpp b/examples/companion_radio/MyMesh.cpp
-index 2ca0c97c..5ad4e28d 100644
+index 2ca0c97c..fe5e7236 100644
 --- a/examples/companion_radio/MyMesh.cpp
 +++ b/examples/companion_radio/MyMesh.cpp
-@@ -1,5 +1,9 @@
+@@ -1,8 +1,13 @@
  #include "MyMesh.h"
  
 +#if defined(ENABLE_MQTT_OBSERVER)
@@ -12,7 +12,11 @@ index 2ca0c97c..5ad4e28d 100644
  #include <Arduino.h> // needed for PlatformIO
  #ifdef ENABLE_WIFI_INTERFACE
  #include <WiFi.h>
-@@ -302,6 +306,16 @@ void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
++extern void ensureWifiServerStarted();
+ #endif
+ #include <Mesh.h>
+ 
+@@ -302,6 +307,16 @@ void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
    }
  }
  
@@ -29,7 +33,7 @@ index 2ca0c97c..5ad4e28d 100644
  bool MyMesh::isAutoAddEnabled() const {
    return (_prefs.manual_add_contacts & 1) == 0;
  }
-@@ -889,6 +903,7 @@ MyMesh::MyMesh(mesh::Radio &radio, mesh::RNG &rng, mesh::RTCClock &rtc, SimpleMe
+@@ -889,6 +904,7 @@ MyMesh::MyMesh(mesh::Radio &radio, mesh::RNG &rng, mesh::RTCClock &rtc, SimpleMe
        _serial(NULL), telemetry(MAX_PACKET_PAYLOAD - 4), _store(&store), _listener(NULL), _iter(0) {
    _iter_started = false;
    _cli_rescue = false;
@@ -37,7 +41,7 @@ index 2ca0c97c..5ad4e28d 100644
    cli_command[0] = 0;
    offline_queue_len = 0;
    app_target_ver = 0;
-@@ -1042,6 +1057,7 @@ void MyMesh::startInterface(BaseSerialInterface &serial) {
+@@ -1042,6 +1058,7 @@ void MyMesh::startInterface(BaseSerialInterface &serial) {
  }
  
  void MyMesh::handleCmdFrame(size_t len) {
@@ -45,7 +49,7 @@ index 2ca0c97c..5ad4e28d 100644
    if (cmd_frame[0] == CMD_DEVICE_QUERY && len >= 2) { // sent when app establishes connection
      app_target_ver = cmd_frame[1];                    // which version of protocol does app understand
  
-@@ -1252,6 +1268,9 @@ void MyMesh::handleCmdFrame(size_t len) {
+@@ -1252,6 +1269,9 @@ void MyMesh::handleCmdFrame(size_t len) {
      if (nlen > sizeof(_prefs.node_name) - 1) nlen = sizeof(_prefs.node_name) - 1; // max len
      memcpy(_prefs.node_name, &cmd_frame[1], nlen);
      _prefs.node_name[nlen] = 0; // null terminator
@@ -55,7 +59,7 @@ index 2ca0c97c..5ad4e28d 100644
      savePrefs();
      writeOKFrame();
    } else if (cmd_frame[0] == CMD_SET_ADVERT_LATLON && len >= 9) {
-@@ -2093,6 +2112,12 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
+@@ -2093,6 +2113,12 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
      return true;
    }
  
@@ -68,7 +72,7 @@ index 2ca0c97c..5ad4e28d 100644
    if (strcmp(command, "reboot") == 0) {
      board.reboot(); // doesn't return
      return true;
-@@ -2170,13 +2195,29 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
+@@ -2170,13 +2196,31 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
    if (memcmp(command, "set wifi.ssid ", 14) == 0) {
      StrHelper::strncpy(_prefs.wifi_ssid, &command[14], sizeof(_prefs.wifi_ssid));
      savePrefs();
@@ -79,6 +83,7 @@ index 2ca0c97c..5ad4e28d 100644
 +      WiFi.mode(WIFI_STA);
 +      WiFi.setAutoReconnect(true);
 +      WiFi.begin(_prefs.wifi_ssid, _prefs.wifi_pwd);
++      ensureWifiServerStarted();
 +    }
 +#endif
 +    sprintf(reply, "> wifi.ssid is now %s", _prefs.wifi_ssid);
@@ -94,26 +99,29 @@ index 2ca0c97c..5ad4e28d 100644
 +      WiFi.mode(WIFI_STA);
 +      WiFi.setAutoReconnect(true);
 +      WiFi.begin(_prefs.wifi_ssid, _prefs.wifi_pwd);
++      ensureWifiServerStarted();
 +    }
 +#endif
 +    strcpy(reply, "> wifi.pwd updated and connecting");
      return true;
    }
    if (strcmp(command, "get wifi.pwd") == 0) {
-@@ -2187,7 +2228,11 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
+@@ -2187,7 +2231,13 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
      _prefs.wifi_ssid[0] = 0;
      _prefs.wifi_pwd[0] = 0;
      savePrefs();
 -    strcpy(reply, "> wifi config cleared (reboot to apply)");
 +#if defined(ESP32)
-+    WiFi.disconnect(true);
-+    WiFi.mode(WIFI_OFF);
++    if (WiFi.getMode() != WIFI_MODE_NULL) {
++      WiFi.disconnect(true);
++      WiFi.mode(WIFI_OFF);
++    }
 +#endif
 +    strcpy(reply, "> wifi config cleared");
      return true;
    }
    if (strcmp(command, "get wifi.ssid") == 0) {
-@@ -2197,7 +2242,20 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
+@@ -2197,7 +2247,23 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
    if (memcmp(command, "set wifi.enabled ", 17) == 0) {
      _prefs.wifi_enabled = atoi(&command[17]) ? 1 : 0;
      savePrefs();
@@ -125,17 +133,20 @@ index 2ca0c97c..5ad4e28d 100644
 +        WiFi.mode(WIFI_STA);
 +        WiFi.setAutoReconnect(true);
 +        WiFi.begin(_prefs.wifi_ssid, _prefs.wifi_pwd);
++        ensureWifiServerStarted();
 +      }
 +    } else {
-+      WiFi.disconnect(true);
-+      WiFi.mode(WIFI_OFF);
++      if (WiFi.getMode() != WIFI_MODE_NULL) {
++        WiFi.disconnect(true);
++        WiFi.mode(WIFI_OFF);
++      }
 +    }
 +#endif
 +    sprintf(reply, "> wifi.enabled is now %d", _prefs.wifi_enabled);
      return true;
    }
    if (strcmp(command, "get wifi.enabled") == 0) {
-@@ -2205,7 +2263,13 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
+@@ -2205,7 +2271,13 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
      return true;
    }
    if (strcmp(command, "get wifi.status") == 0) {
@@ -150,7 +161,7 @@ index 2ca0c97c..5ad4e28d 100644
      return true;
    }
    if (strcmp(command, "get wifi.ip") == 0) {
-@@ -2594,6 +2658,10 @@ void MyMesh::checkSerialInterface() {
+@@ -2594,6 +2666,10 @@ void MyMesh::checkSerialInterface() {
  void MyMesh::loop() {
    BaseChatMesh::loop();
  
@@ -216,10 +227,25 @@ index 28694b8c..ceecc1f6 100644
    uint8_t app_target_ver;
    uint8_t *sign_data;
 diff --git a/examples/companion_radio/main.cpp b/examples/companion_radio/main.cpp
-index 57a33c17..5fa98a4c 100644
+index 57a33c17..4f4684a7 100644
 --- a/examples/companion_radio/main.cpp
 +++ b/examples/companion_radio/main.cpp
-@@ -191,7 +191,9 @@ void setup() {
+@@ -130,6 +130,14 @@ void halt() {
+   char wifi_pwd[64] = WIFI_PWD;
+   bool wifi_was_connected = false;
+   bool wifi_enabled = false;   // set at boot from prefs; false also when the effective SSID is blank
++  static bool wifi_server_started = false;
++
++  void ensureWifiServerStarted() {
++    if (!wifi_server_started) {
++      wifi_interface.begin(TCP_PORT);
++      wifi_server_started = true;
++    }
++  }
+ #endif
+ 
+ #if defined(DISPLAY_CLASS) && defined(EINK_REFRESH_LOOP)
+@@ -191,7 +199,9 @@ void setup() {
  
  #ifdef BLE_PIN_CODE // 123456 by default
    if (the_mesh.getNodePrefs()->ble_pin == 0) {
@@ -230,7 +256,7 @@ index 57a33c17..5fa98a4c 100644
      if (disp != NULL && BLE_PIN_CODE == 123456) {
        StdRNG rng;
        the_mesh.setBLEPin(rng.nextInt(100000, 999999)); // random pin each session
-@@ -229,21 +231,25 @@ void setup() {
+@@ -229,21 +239,25 @@ void setup() {
    }
    // only start wifi if enabled and ssid is not empty
    wifi_enabled = the_mesh.getNodePrefs()->wifi_enabled;
@@ -268,21 +294,21 @@ index 57a33c17..5fa98a4c 100644
  #endif
  
      WIFI_DEBUG_PRINTLN("connecting to %s", wifi_ssid);
-@@ -257,11 +263,11 @@ void setup() {
+@@ -257,11 +271,11 @@ void setup() {
  #else
      WiFi.begin(wifi_ssid, wifi_pwd);
  #endif
 -    wifi_interface.begin(TCP_PORT);
 -    interface_manager.addInterface(InterfaceType::WiFi, &wifi_interface);
++    ensureWifiServerStarted();
    } else {
      WIFI_DEBUG_PRINTLN("wifi disabled");
    }
-+  wifi_interface.begin(TCP_PORT);
 +  interface_manager.addInterface(InterfaceType::WiFi, &wifi_interface);
  #endif
  
  // add usb interface
-@@ -317,6 +323,10 @@ void setup() {
+@@ -317,6 +331,10 @@ void setup() {
    the_mesh.startInterface(interface_manager);
    sensors.begin();
  
@@ -293,7 +319,7 @@ index 57a33c17..5fa98a4c 100644
  #if ENV_INCLUDE_GPS == 1
    the_mesh.applyGpsPrefs();
  #endif
-@@ -370,7 +380,7 @@ void loop() {
+@@ -370,7 +388,7 @@ void loop() {
    }
  
  #ifdef ENABLE_WIFI_INTERFACE
@@ -302,7 +328,7 @@ index 57a33c17..5fa98a4c 100644
      // RP2040 has no WiFi event callbacks, so poll the link state instead
    #if defined(RP2040_PLATFORM)
        wifi_needs_reconnect = (WiFi.status() != WL_CONNECTED);
-@@ -387,10 +397,12 @@ void loop() {
+@@ -387,10 +405,12 @@ void loop() {
      // Safely attempt to reconnect if flagged. On RP2040 each attempt blocks the mesh loop
      // for up to WIFI_RETRY_TIMEOUT, so retry less often and cap how long a join may stall.
      if (wifi_needs_reconnect && (millis() - last_wifi_reconnect_attempt > WIFI_RETRY_INTERVAL)) {
@@ -576,21 +602,22 @@ index 9967489f..46b97821 100644
      display.setTextSize(1);
      _text_width = display.getTextWidth(_status);
 diff --git a/src/helpers/ui/companion-tiny/UITask.cpp b/src/helpers/ui/companion-tiny/UITask.cpp
-index 612941a3..9c34eb82 100644
+index 612941a3..8852ad9f 100644
 --- a/src/helpers/ui/companion-tiny/UITask.cpp
 +++ b/src/helpers/ui/companion-tiny/UITask.cpp
-@@ -6,6 +6,10 @@
+@@ -5,6 +5,11 @@
+ 
  #ifdef ENABLE_WIFI_INTERFACE
    #include <WiFi.h>
- #endif
++  extern void ensureWifiServerStarted();
++#endif
 +#ifdef ENABLE_MQTT_OBSERVER
 +  #include <helpers/wifi/MqttObserverManager.h>
 +  extern MqttObserverManager mqtt_observer;
-+#endif
+ #endif
  
  #ifndef AUTO_OFF_MILLIS
-   #define AUTO_OFF_MILLIS     15000   // 15 seconds
-@@ -56,27 +60,27 @@ public:
+@@ -56,27 +61,27 @@ public:
  
    int render(DisplayDriver& display) override {
      if (millis() < version_after) {
@@ -637,7 +664,7 @@ index 612941a3..9c34eb82 100644
      }
      return 1000;
    }
-@@ -98,7 +102,12 @@ class HomeScreen : public UIScreen {
+@@ -98,7 +103,12 @@ class HomeScreen : public UIScreen {
      FIRST,
      RECENT,
      RADIO,
@@ -650,7 +677,7 @@ index 612941a3..9c34eb82 100644
      ADVERT,
  #if ENV_INCLUDE_GPS == 1
      GPS,
-@@ -173,46 +182,87 @@ public:
+@@ -173,46 +183,87 @@ public:
      char tmp[80];
  
      if (_page == HomePage::FIRST) {
@@ -771,7 +798,7 @@ index 612941a3..9c34eb82 100644
          auto a = &recent[k];
          if (a->name[0] == 0) continue;  // empty slot
          int secs = _rtc->getCurrentTime() - a->recv_timestamp;
-@@ -236,36 +286,125 @@ public:
+@@ -236,36 +287,125 @@ public:
      } else if (_page == HomePage::RADIO) {
        display.setColor(UIColor::primary_txt);
        display.setTextSize(1);
@@ -917,7 +944,7 @@ index 612941a3..9c34eb82 100644
  #if ENV_INCLUDE_GPS == 1
      } else if (_page == HomePage::GPS) {
        LocationProvider* nmea = sensors.getLocationProvider();
-@@ -387,10 +526,12 @@ public:
+@@ -387,10 +527,12 @@ public:
        display.setColor(UIColor::secondary_txt);
        display.setTextSize(1);
        if (_shutdown_init) {
@@ -932,7 +959,7 @@ index 612941a3..9c34eb82 100644
        }
      }
      return 5000;   // next render after 5000 ms
-@@ -408,6 +549,7 @@ public:
+@@ -408,6 +550,7 @@ public:
        }
        return true;
      }
@@ -940,7 +967,7 @@ index 612941a3..9c34eb82 100644
      if (c == KEY_ENTER && _page == HomePage::BLUETOOTH) {
        if (_task->isBluetoothEnabled()) {  // toggle Bluetooth on/off
          _task->disableBluetooth();
-@@ -416,6 +558,18 @@ public:
+@@ -416,6 +559,18 @@ public:
        }
        return true;
      }
@@ -959,7 +986,7 @@ index 612941a3..9c34eb82 100644
      if (c == KEY_ENTER && _page == HomePage::ADVERT) {
        _task->notify(UIEventType::ack);
        mesh::Packet* pkt;
-@@ -503,6 +657,9 @@ void UITask::showAlert(const char* text, int duration_millis) {
+@@ -503,6 +658,9 @@ void UITask::showAlert(const char* text, int duration_millis) {
  }
  
  void UITask::notify(UIEventType t) {
@@ -969,7 +996,7 @@ index 612941a3..9c34eb82 100644
  #if defined(PIN_BUZZER)
  switch(t){
    case UIEventType::contactMessage:
-@@ -733,7 +890,14 @@ void UITask::loop() {
+@@ -733,7 +891,14 @@ void UITask::loop() {
          _cached_batt_mv,
          isBuzzerQuiet(),
          getGPSState(),
@@ -985,7 +1012,7 @@ index 612941a3..9c34eb82 100644
  
      bool status_dirty = _statusBar.needsRedraw();
      bool content_dirty = (millis() >= _next_refresh && curr);
-@@ -893,3 +1057,35 @@ void UITask::toggleBuzzer() {
+@@ -893,3 +1058,38 @@ void UITask::toggleBuzzer() {
      _next_refresh = 0;  // trigger refresh
    #endif
  }
@@ -1011,11 +1038,14 @@ index 612941a3..9c34eb82 100644
 +      WiFi.mode(WIFI_STA);
 +      WiFi.setAutoReconnect(true);
 +      WiFi.begin(ssid, _node_prefs->wifi_pwd);
++      ensureWifiServerStarted();
 +    }
 +    enableWiFi();
 +  } else {
-+    WiFi.disconnect(true);
-+    WiFi.mode(WIFI_OFF);
++    if (WiFi.getMode() != WIFI_MODE_NULL) {
++      WiFi.disconnect(true);
++      WiFi.mode(WIFI_OFF);
++    }
 +    disableWiFi();
 +  }
 +  _next_refresh = 0;
