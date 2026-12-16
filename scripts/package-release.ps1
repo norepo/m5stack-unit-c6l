@@ -119,4 +119,12 @@ Remove-Item -Recurse -Force $companionMqttTempDir
 Write-Host "[OK] Created Companion USB+MQTT release bundle: $companionMqttZipPath" -ForegroundColor Green
 $createdArchives += $companionMqttZipPath
 
+$companionMqttMergedName = "m5stack-unit-c6l-companion-mqtt-$Tag-merged.bin"
+$companionMqttMergedPath = Join-Path $releasesDir $companionMqttMergedName
+if (Test-Path "$repoRoot\firmware\04-companion-usb-mqtt\firmware-merged.bin") {
+    Copy-Item "$repoRoot\firmware\04-companion-usb-mqtt\firmware-merged.bin" $companionMqttMergedPath -Force
+    Write-Host "[OK] Created Companion USB+MQTT merged binary: $companionMqttMergedPath" -ForegroundColor Green
+    $createdArchives += $companionMqttMergedPath
+}
+
 Get-Item $createdArchives | Select-Object Name, Length, LastWriteTime | Format-Table -AutoSize

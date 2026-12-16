@@ -26,23 +26,28 @@ The M5Stack Unit C6L uses an ESP32-C6 with **320 KB internal SRAM** and no PSRAM
 - **Flash Mode**: `DIO` (80 MHz)
 
 ### Files
+- `firmware-merged.bin` — Combined single-file image (`0x0` offset: bootloader + partitions + boot_app0 + app) for **MeshCore Web Flasher** (`Custom device`) or `esptool.py`
 - `firmware.bin` — Main Companion USB+MQTT application image (flash offset `0x10000`)
 - `bootloader.bin` — ESP32-C6 bootloader (flash offset `0x0`)
 - `partitions.bin` — Partition table (flash offset `0x8000`)
 
 ### Flashing Instructions
 
-#### Clean Flash (Recommended — Erases old SPIFFS / NVS settings first)
-Double-click `flash-companion-mqtt-clean.bat` or run in PowerShell:
-```powershell
-.\flash-companion-mqtt.ps1 -Erase
-```
+#### Option 1: MeshCore Web Flasher (`Custom device`)
+1. Download `m5stack-unit-c6l-companion-mqtt-v1.19.0-20261216-merged.bin` (or extract `firmware-merged.bin` from the ZIP).
+2. Open the MeshCore Web Flasher -> **Custom device**, select the **`.bin`** file (`*-merged.bin`) — **do NOT select the `.zip` file** (Web Flasher treats `.zip` files as nRF52 DFU packages requiring `manifest.json`).
 
-#### Standard Flash (Preserves existing settings)
-Double-click `flash-companion-mqtt.bat` or run:
-```powershell
-.\flash-companion-mqtt.ps1
-```
+#### Option 2: Windows One-Click Scripts (ZIP)
+- **Clean Flash (Recommended — Erases old SPIFFS / NVS settings first)**:
+  Double-click `flash-companion-mqtt-clean.bat` or run in PowerShell:
+  ```powershell
+  .\flash-companion-mqtt.ps1 -Erase
+  ```
+- **Standard Flash (Preserves existing settings)**:
+  Double-click `flash-companion-mqtt.bat` or run:
+  ```powershell
+  .\flash-companion-mqtt.ps1
+  ```
 
 ---
 
@@ -129,23 +134,28 @@ Układ ESP32-C6 posiada **320 KB wewnętrznej pamięci SRAM** bez zewnętrznego 
 - **Tryb pamięci Flash**: `DIO` (80 MHz)
 
 ### Pliki
+- `firmware-merged.bin` — Scalony pojedynczy obraz od adresu `0x0` (bootloader + partycje + boot_app0 + aplikacja) do **MeshCore Web Flasher** (*Custom device*) lub `esptool.py`
 - `firmware.bin` — Główny obraz aplikacji Companion USB+MQTT (adres flash `0x10000`)
 - `bootloader.bin` — Bootloader ESP32-C6 (adres flash `0x0`)
 - `partitions.bin` — Tabela partycji (adres flash `0x8000`)
 
 ### Instrukcja Wgrywania (Flashing)
 
-#### Czyste Wgrywanie (Zalecane — czyści poprzedni SPIFFS / NVS)
-Kliknij dwukrotnie `flash-companion-mqtt-clean.bat` lub uruchom w PowerShell:
-```powershell
-.\flash-companion-mqtt.ps1 -Erase
-```
+#### Opcja 1: MeshCore Web Flasher (*Custom device*)
+1. Pobierz plik `m5stack-unit-c6l-companion-mqtt-v1.19.0-20261216-merged.bin` (lub wypakuj `firmware-merged.bin` z archiwum ZIP).
+2. W MeshCore Web Flasher wybierz **Custom device** i wskaż plik **`.bin`** (`*-merged.bin`) — **NIE wybieraj pliku `.zip`** (Web Flasher traktuje pliki `.zip` jako paczki DFU dla nRF52 wymagające `manifest.json`).
 
-#### Standardowe Wgrywanie (Zachowuje zapisane ustawienia)
-Kliknij dwukrotnie `flash-companion-mqtt.bat` lub uruchom:
-```powershell
-.\flash-companion-mqtt.ps1
-```
+#### Opcja 2: Skrypty Windows (archiwum ZIP)
+- **Czyste Wgrywanie (Zalecane — czyści poprzedni SPIFFS / NVS)**:
+  Kliknij dwukrotnie `flash-companion-mqtt-clean.bat` lub uruchom w PowerShell:
+  ```powershell
+  .\flash-companion-mqtt.ps1 -Erase
+  ```
+- **Standardowe Wgrywanie (Zachowuje zapisane ustawienia)**:
+  Kliknij dwukrotnie `flash-companion-mqtt.bat` lub uruchom:
+  ```powershell
+  .\flash-companion-mqtt.ps1
+  ```
 
 ---
 
