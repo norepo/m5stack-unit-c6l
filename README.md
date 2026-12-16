@@ -35,6 +35,7 @@ m5stack-unit-c6l/
 │   │   ├── partitions.bin               # Partition table
 │   │   └── README.md                    # Bilingual observer & CLI documentation
 │   └── 04-companion-usb-mqtt/           # USB + Wi-Fi Companion + 4x MQTT Observer (v1.19.0)
+│       ├── firmware-merged.bin          # Merged single-file image (0x0) for Web Flasher
 │       ├── firmware.bin                 # Companion USB+MQTT image (1,359,504 bytes)
 │       ├── bootloader.bin               # ESP32-C6 bootloader
 │       ├── partitions.bin               # Partition table (min_spiffs.csv)
@@ -102,6 +103,7 @@ m5stack-unit-c6l/
 ### Quick Start — Flashing
 
 #### Flash Companion v1.19 (USB + Wi-Fi + 4x MQTT)
+- **MeshCore Web Flasher (`Custom device`)**: Upload the **`*-merged.bin`** file directly (do **not** select the `.zip` archive, as Web Flasher treats `.zip` as an nRF52 DFU package).
 - **Clean Flash (Recommended)**: Double-click `scripts\flash-companion-mqtt-clean.bat` or run:
   ```powershell
   .\scripts\flash-companion-mqtt.ps1 -Erase
@@ -183,6 +185,7 @@ m5stack-unit-c6l/
 │   │   ├── partitions.bin               # Tabela partycji
 │   │   └── README.md                    # Dwujęzyczna dokumentacja observera i komend CLI
 │   └── 04-companion-usb-mqtt/           # Companion USB + Wi-Fi + 4x MQTT Observer (v1.19.0)
+│       ├── firmware-merged.bin          # Scalony obraz (0x0) do MeshCore Web Flasher
 │       ├── firmware.bin                 # Obraz aplikacji Companion USB+MQTT (1 359 504 B)
 │       ├── bootloader.bin               # Bootloader ESP32-C6
 │       ├── partitions.bin               # Tabela partycji (min_spiffs.csv)
@@ -249,6 +252,7 @@ m5stack-unit-c6l/
 ### Szybki Start — Wgrywanie Oprogramowania
 
 #### Wgrywanie Companion v1.19 (USB + Wi-Fi + 4x MQTT)
+- **MeshCore Web Flasher (*Custom device*)**: Wgraj bezpośrednio plik **`*-merged.bin`** (**NIE wybieraj archiwum `.zip`**, ponieważ Web Flasher traktuje `.zip` jako paczkę nRF52 DFU).
 - **Czyste Wgrywanie (Zalecane)**: Kliknij dwukrotnie `scripts\flash-companion-mqtt-clean.bat` lub uruchom w PowerShell:
   ```powershell
   .\scripts\flash-companion-mqtt.ps1 -Erase

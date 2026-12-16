@@ -30,18 +30,20 @@ $companionZip = Join-Path $releasesDir "m5stack-unit-c6l-companion-$Tag.zip"
 $repeaterZip = Join-Path $releasesDir "m5stack-unit-c6l-repeater-$Tag.zip"
 $observerZip = Join-Path $releasesDir "m5stack-unit-c6l-observer-$Tag.zip"
 $companionMqttZip = Join-Path $releasesDir "m5stack-unit-c6l-companion-mqtt-$Tag.zip"
+$companionMqttMerged = Join-Path $releasesDir "m5stack-unit-c6l-companion-mqtt-$Tag-merged.bin"
 
 $assets = @()
 if ($OnlyCompanionMqtt) {
-    if (-not (Test-Path $companionMqttZip)) {
-        Write-Error "Companion MQTT release archive could not be found."
+    if (-not (Test-Path $companionMqttZip) -or -not (Test-Path $companionMqttMerged)) {
+        Write-Error "Companion MQTT release archives could not be found."
     }
-    $assets = @($companionMqttZip)
+    $assets = @($companionMqttZip, $companionMqttMerged)
 } else {
     if (-not (Test-Path $companionZip) -or -not (Test-Path $repeaterZip) -or -not (Test-Path $observerZip) -or -not (Test-Path $companionMqttZip)) {
         Write-Error "Release archives could not be found."
     }
     $assets = @($companionZip, $repeaterZip, $observerZip, $companionMqttZip)
+    if (Test-Path $companionMqttMerged) { $assets += $companionMqttMerged }
 }
 
 $notesFile = Join-Path $env:TEMP "release_notes_$Tag.md"
@@ -63,12 +65,12 @@ Precompiled binaries and standalone flashing package for **M5Stack Unit C6L** (E
 - **64x48 OLED Display**: Shows message count, active MQTT brokers (`MQTT:X/4`), Wi-Fi status/IP, and 15s auto-off burn-in protection.
 
 ### Quick Start / Szybki Start
-1. Download and unzip `m5stack-unit-c6l-companion-mqtt-$Tag.zip`.
-2. Double-click `flash-companion-mqtt-clean.bat` (recommended for new installs) or `flash-companion-mqtt.bat` (keeps settings).
-3. Configure Wi-Fi and MQTT via CLI (`CMD_RUN_CLI_COMMAND` or Serial Rescue CLI at 115200 baud):
-   - `set wifi.ssid <SSID>`, `set wifi.pwd <PASSWORD>`, `set wifi.enabled 1`
-   - `set mqtt.iata WAW`, `set mqtt.enabled 1`
-   - `set mqtt1.preset meshmapper`, `set mqtt2.preset corescope`, `set mqtt3.server ...`, `set mqtt4.server ...`
+- **MeshCore Web Flasher (`Custom device`)**: Download `m5stack-unit-c6l-companion-mqtt-$Tag-merged.bin` and select it directly as a `.bin` file (do **not** upload `.zip` to Web Flasher, as Web Flasher treats `.zip` files as nRF52 DFU packages).
+- **Windows One-Click Script**: Download and unzip `m5stack-unit-c6l-companion-mqtt-$Tag.zip`, then double-click `flash-companion-mqtt-clean.bat` (recommended for new installs) or `flash-companion-mqtt.bat` (keeps settings).
+- **CLI Configuration** (`CMD_RUN_CLI_COMMAND` or Serial Rescue CLI at 115200 baud):
+  - `set wifi.ssid <SSID>`, `set wifi.pwd <PASSWORD>`, `set wifi.enabled 1`
+  - `set mqtt.iata WAW`, `set mqtt.enabled 1`
+  - `set mqtt1.preset meshmapper`, `set mqtt2.preset corescope`, `set mqtt3.server ...`, `set mqtt4.server ...`
 "@ | Set-Content -Path $notesFile -Encoding UTF8
     } else {
         @"
