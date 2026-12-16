@@ -7,8 +7,12 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release Tag (e.g. v1.18.0-20261025)'
+        description: 'Release Tag (e.g. v1.19.0-20261216)'
         required: true
+      only_companion_mqtt:
+        description: 'Package only Companion USB + 4x MQTT bundle'
+        type: boolean
+        default: false
 
 jobs:
   release:
@@ -21,17 +25,43 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Package Firmware Bundles
+      - name: Determine Release Tag and Check Existing Release
+        id: meta
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = if ('${{ github.ref_type }}' -eq 'tag') { '${{ github.ref_name }}' } else { '${{ github.event.inputs.tag }}' }
-          if (-not $tag) { $tag = Get-Date -Format "v1.18.0-yyyyMMdd" }
-          .\scripts\package-release.ps1 -Tag $tag
+          if (-not $tag) { $tag = Get-Date -Format "v1.19.0-yyyyMMdd" }
+          $ver = if ($tag -match '^v([0-9]+\.[0-9]+(?:\.[0-9]+)?)') { $Matches[1] } else { '1.19.0' }
+
+          # Do not overwrite releases already created manually via publish-github-release.ps1
+          $exists = $false
+          if ('${{ github.event_name }}' -eq 'push') {
+            gh release view $tag 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { $exists = $true }
+          }
+
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "ver=$ver" >> $env:GITHUB_OUTPUT
+          "skip=$($exists.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+
+      - name: Package Firmware Bundles
+        if: steps.meta.outputs.skip != 'true'
+        shell: pwsh
+        run: |
+          $tag = '${{ steps.meta.outputs.tag }}'
+          if ('${{ github.event.inputs.only_companion_mqtt }}' -eq 'true') {
+            .\scripts\package-release.ps1 -Tag $tag -OnlyCompanionMqtt
+          } else {
+            .\scripts\package-release.ps1 -Tag $tag
+          }
 
       - name: Publish GitHub Release
+        if: steps.meta.outputs.skip != 'true'
         uses: softprops/action-gh-release@v2
         with:
-          name: MeshCore 1.18 — Release ${{ github.ref_name || github.event.inputs.tag }}
+          name: MeshCore ${{ steps.meta.outputs.ver }} — Release ${{ steps.meta.outputs.tag }}
           files: |
             releases/*.zip
           generate_release_notes: true

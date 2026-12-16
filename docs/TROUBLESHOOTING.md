@@ -130,18 +130,20 @@ Release tags follow the format:
 ```text
 v<MeshCore-ver>-<role>-YYYYMMDD
 ```
-*Example*: `v1.18.0-repeater-20261025` or `v1.18.0-companion-20261025`
+*Example*: `v1.19.0-20261216` or `v1.18.0-20261108`
 
 #### Rollback via Git
 To switch your local workspace to any past compilation:
 ```bash
-git checkout v1.18.0-repeater-20261025
+git checkout v1.19.0-20261216
 ```
 
 #### GitHub Releases & Downloadable Bundles
 Whenever a release is tagged on GitHub, standalone ZIP archives are attached to the release:
+- `m5stack-unit-c6l-companion-mqtt-v1.19.0-<date>.zip`
 - `m5stack-unit-c6l-companion-v1.18.0-<date>.zip`
 - `m5stack-unit-c6l-repeater-v1.18.0-<date>.zip`
+- `m5stack-unit-c6l-observer-v1.18.0-<date>.zip`
 
 Each bundle contains precompiled `.bin` files (`firmware.bin`, `bootloader.bin`, `partitions.bin`) and one-click flash scripts (`flash-*.bat`), enabling instant deployment of any past release without compiling or installing PlatformIO.
 
@@ -293,18 +295,20 @@ Aby ułatwić porównywanie wersji i powrót do wcześniejszych kompilacji, repo
 ```text
 v<Wersja-MeshCore>-<rola>-YYYYMMDD
 ```
-*Przykład*: `v1.18.0-repeater-20261025` lub `v1.18.0-companion-20261025`
+*Przykład*: `v1.19.0-20261216` lub `v1.18.0-20261108`
 
 #### Powrót do poprzedniej wersji w Git
 Aby przełączyć kod do dowolnej archiwalnej wersji:
 ```bash
-git checkout v1.18.0-repeater-20261025
+git checkout v1.19.0-20261216
 ```
 
 #### Wydania GitHub (Releases) i pliki ZIP
 Dla każdego tagu w zakładce **Releases** na GitHub publikowane są samodzielne archiwa ZIP:
+- `m5stack-unit-c6l-companion-mqtt-v1.19.0-<data>.zip`
 - `m5stack-unit-c6l-companion-v1.18.0-<data>.zip`
 - `m5stack-unit-c6l-repeater-v1.18.0-<data>.zip`
+- `m5stack-unit-c6l-observer-v1.18.0-<data>.zip`
 
 Paczka zawiera gotowe pliki `.bin` (`firmware.bin`, `bootloader.bin`, `partitions.bin`) oraz skrypt wgrywający (`flash-*.bat`), co pozwala na wgranie dowolnej wersji jednym kliknięciem bez potrzeby posiadania środowiska PlatformIO.
 
